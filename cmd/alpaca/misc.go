@@ -14,6 +14,7 @@ import (
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/discovery"
+	"github.com/justin06lee/alpaca/internal/ollama"
 )
 
 // runAsk answers a single prompt and prints it to stdout.
@@ -29,13 +30,19 @@ alpaca ask — one-shot question, answer printed to stdout
   alpaca ask "why is the sky blue?"
   cat error.log | alpaca ask "what went wrong here?"
 
+  --local          talk to the ollama daemon on this machine
+  --ollama URL     daemon address for --local (default http://127.0.0.1:11434)
   --profile NAME   which linked server to use
-  --model NAME     model to use (default: the server's first)
+  --model NAME     model to use (default: the server's first, or the local one)
   --system TEXT    system prompt
   --temperature N  sampling temperature
 
+With nothing linked, ask uses the local daemon on its own.
+
 `, "\n"))
 	}
+	local := fs.Bool("local", false, "")
+	ollamaURL := fs.String("ollama", "", "")
 	profileName := fs.String("profile", "", "")
 	model := fs.String("model", "", "")
 	system := fs.String("system", "", "")
@@ -49,14 +56,20 @@ alpaca ask — one-shot question, answer printed to stdout
 		return err
 	}
 
-	profiles, c, err := connectProfile(*profileName, client.Options{})
-	if err != nil {
+	wantLocal := wantsLocal(*local, *ollamaURL)
+	if err := rejectLocalMix(wantLocal, *profileName, "", false, false); err != nil {
 		return err
 	}
 
+	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, *model, buildVersion(), client.Options{})
+	if err != nil {
+		return err
+	}
+	defer stop()
+
 	chosen := *model
-	if chosen == "" {
-		chosen = profiles.Entries[c.Profile().Name].Model
+	if chosen == "" && target.profile != nil {
+		chosen = target.profile.Model
 	}
 	if chosen == "" {
 		ctx, cancel := contextWithTimeout(15 * time.Second)
@@ -66,6 +79,9 @@ alpaca ask — one-shot question, answer printed to stdout
 			return err
 		}
 		if len(models) == 0 {
+			if target.local {
+				return errors.New("ollama has no models installed — run `ollama pull llama3.2`")
+			}
 			return errors.New("the server has no models installed")
 		}
 		chosen = models[0].ID
@@ -123,15 +139,35 @@ func readPrompt(args []string) (string, error) {
 
 func runModels(args []string) error {
 	fs := flag.NewFlagSet("models", flag.ContinueOnError)
-	profileName := fs.String("profile", "", "which linked server to use")
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+alpaca models — list models the target can run
+
+  --local          list models installed in the local ollama daemon
+  --ollama URL     daemon address for --local (default http://127.0.0.1:11434)
+  --profile NAME   which linked server to use
+
+With nothing linked, models uses the local daemon on its own.
+
+`, "\n"))
+	}
+	local := fs.Bool("local", false, "")
+	ollamaURL := fs.String("ollama", "", "")
+	profileName := fs.String("profile", "", "")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	_, c, err := connectProfile(*profileName, client.Options{})
+	wantLocal := wantsLocal(*local, *ollamaURL)
+	if err := rejectLocalMix(wantLocal, *profileName, "", false, false); err != nil {
+		return err
+	}
+
+	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, "", buildVersion(), client.Options{})
 	if err != nil {
 		return err
 	}
+	defer stop()
 
 	ctx, cancel := contextWithTimeout(20 * time.Second)
 	defer cancel()
@@ -141,7 +177,11 @@ func runModels(args []string) error {
 		return err
 	}
 	if len(models) == 0 {
-		fmt.Println("no models installed — run `ollama pull llama3.2` on the server")
+		if target.local {
+			fmt.Println("no models installed — run `ollama pull llama3.2`")
+		} else {
+			fmt.Println("no models installed — run `ollama pull llama3.2` on the server")
+		}
 		return nil
 	}
 
@@ -159,19 +199,23 @@ func runStatus(args []string) error {
 		return err
 	}
 
+	printLocalOllama()
+
 	profiles, err := config.LoadProfiles()
 	if err != nil {
 		return err
 	}
-	if len(profiles.Entries) == 0 {
-		fmt.Println("no servers linked yet.")
-		fmt.Println("Run `alpaca serve` on the machine with the model, then paste what it prints:")
-		fmt.Println("  alpaca link alpaca1:...")
-		return nil
-	}
 
+	remotes := 0
 	for _, name := range profiles.Names() {
 		profile := profiles.Entries[name]
+		if profile.Local {
+			// The block above already reported the daemon. Dialling this
+			// profile as if it were a linked server would look for a route
+			// it has never had.
+			continue
+		}
+		remotes++
 		marker := "  "
 		if name == profiles.Default {
 			marker = "* "
@@ -201,7 +245,27 @@ func runStatus(args []string) error {
 		cancel()
 		fmt.Println()
 	}
+	if remotes == 0 {
+		fmt.Println("no remote servers linked.")
+		fmt.Println("Run `alpaca serve` on the machine with the model, then paste what it prints:")
+		fmt.Println("  alpaca link alpaca1:...")
+	}
 	return nil
+}
+
+// printLocalOllama reports the daemon on the default port. A custom address
+// is a per-command --ollama flag, not something status can see.
+func printLocalOllama() {
+	ctx, cancel := contextWithTimeout(3 * time.Second)
+	defer cancel()
+
+	fmt.Println("local ollama")
+	version, models, err := client.ProbeOllama(ctx, "")
+	if err != nil {
+		fmt.Printf("    not running at %s\n\n", ollama.DefaultHost)
+		return
+	}
+	fmt.Printf("    %s · ollama %s · %d models\n\n", ollama.DefaultHost, dash(version), len(models))
 }
 
 func runProfiles(args []string) error {
@@ -261,7 +325,9 @@ func listProfiles() error {
 		return err
 	}
 	if len(profiles.Entries) == 0 {
-		fmt.Println("no servers linked yet — run `alpaca link <connect-string>`")
+		fmt.Println("no servers linked yet.")
+		fmt.Println("On this machine: `alpaca chat --local`.")
+		fmt.Println("From another machine: `alpaca serve`, then `alpaca link` the connect string.")
 		return nil
 	}
 
@@ -273,7 +339,11 @@ func listProfiles() error {
 		if name == profiles.Default {
 			marker = "*"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", marker, name, dash(p.Model), dash(p.LastGood), dash(p.Public))
+		last := dash(p.LastGood)
+		if p.Local {
+			last = "this machine"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", marker, name, dash(p.Model), last, dash(p.Public))
 	}
 	return w.Flush()
 }

@@ -26,7 +26,22 @@ Then build alpaca and put it on your PATH (see
 make install
 ```
 
-On the machine with the model:
+On the machine with the model, chat with it directly:
+
+```sh
+alpaca chat
+```
+
+With nothing linked yet, that talks to the Ollama daemon on this machine
+(`http://127.0.0.1:11434`). `--local` forces the same thing even when a remote
+server is already the default, and `--ollama URL` points at a daemon that is
+not on the default port. `alpaca ask --local` and `alpaca models --local` are
+the one-shot versions. The model you pick is remembered for next time.
+
+Web search stays with `alpaca serve`. Link to a server started with `--search`
+when you want `/search`; a direct local chat reaches the model itself.
+
+To use that model from your other machines, publish it and link them:
 
 ```sh
 alpaca serve
@@ -39,9 +54,12 @@ alpaca link alpaca1:eyJpIjoi...
 alpaca chat
 ```
 
-That is the whole setup. The connect string carries the API key, the pinned
-certificate, and every route to the server, so there is nothing else to
-configure and nothing to re-enter later.
+That is the whole setup for a remote machine. The connect string carries the
+API key, the pinned certificate, and every route to the server, so there is
+nothing else to configure and nothing to re-enter later. Linking makes that
+server the default when the default was the local daemon, so the next
+`alpaca chat` reaches the machine you just linked. `alpaca chat --local` still
+reaches the daemon on this machine. Each linked server remembers its own model.
 
 ### Trying it without a server
 
@@ -348,13 +366,16 @@ where you left off.
 ## Commands
 
 ```
+alpaca chat                   open the chat interface
+alpaca chat --local           chat with the ollama daemon on this machine
+alpaca chat --demo            open it with no server, using canned replies
 alpaca serve                  start the API and print a connect string
 alpaca link <connect-string>  save a server (also reads stdin)
-alpaca chat                   open the chat interface in the terminal
-alpaca chat --demo            open it with no server, using canned replies
 alpaca ask "question"         one-shot answer on stdout
-alpaca models                 list models on the server
-alpaca status                 show which servers are linked and reachable
+alpaca ask --local "question" same, against the local daemon
+alpaca models                 list models on the linked server, or the local daemon
+alpaca models --local         list models installed in local ollama
+alpaca status                 show the local daemon and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network
 ```
@@ -416,7 +437,7 @@ Everything sits in `~/.config/alpaca` (override with `ALPACA_HOME`):
 ```
 server.json      this machine's identity and API key   (serve)
 certs/           self-signed certificate and key       (serve)
-profiles.json    linked servers                        (clients)
+profiles.json    linked servers, and the local daemon  (clients)
 sessions/        saved chats                           (clients)
 ```
 
@@ -425,6 +446,9 @@ key or lose history. A `profiles.json.lock` sidecar serialises writers, so two
 alpaca processes updating profiles at once cannot lose each other's changes.
 
 ## Troubleshooting
+
+**"cannot reach ollama."** The daemon is not running, or it is not on
+`127.0.0.1:11434`. Start it with `ollama serve`, or pass `--ollama URL`.
 
 **"could not reach … on any known route."** Check that `alpaca serve` is still
 running. If the server moved networks, `alpaca discover` will find it, or re-link

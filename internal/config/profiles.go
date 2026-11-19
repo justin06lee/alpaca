@@ -40,6 +40,12 @@ type Profile struct {
 	// GraphModel is the model /graph summarizes conversations with; empty
 	// means the session's chat model does double duty.
 	GraphModel string `json:"graph_model,omitempty"`
+
+	// Local marks the profile that stands for the Ollama daemon on this
+	// machine. It has no connect string and no routes: chat reaches it
+	// through an in-process gateway, and the entry exists so the model and
+	// system choices survive the next launch.
+	Local bool `json:"local,omitempty"`
 }
 
 // Profiles is the client-side profile store.
@@ -160,8 +166,9 @@ func (p *Profiles) ByID(id string) (*Profile, bool) {
 // empty. It reports a helpful error listing what is available.
 func (p *Profiles) Get(name string) (*Profile, error) {
 	if len(p.Entries) == 0 {
-		return nil, fmt.Errorf("no servers linked yet — run `alpaca link <connect-string>` " +
-			"with the string printed by `alpaca serve`")
+		return nil, fmt.Errorf("no servers linked yet\n" +
+			"  On this machine: `alpaca chat --local` (ollama must be running).\n" +
+			"  From another machine: `alpaca serve`, then `alpaca link` the connect string.")
 	}
 	if name == "" {
 		name = p.Default
@@ -186,6 +193,21 @@ func (p *Profiles) Names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// LocalEntry returns the profile that stands for the Ollama daemon on this
+// machine, if one has been recorded.
+func (p *Profiles) LocalEntry() (*Profile, bool) {
+	if p == nil {
+		return nil, false
+	}
+	for _, name := range p.Names() {
+		prof := p.Entries[name]
+		if prof != nil && prof.Local {
+			return prof, true
+		}
+	}
+	return nil, false
 }
 
 // Remove deletes a profile, reassigning the default if it pointed there.

@@ -21,6 +21,8 @@ func runChat(args []string) error {
 		fmt.Fprint(os.Stderr, strings.TrimLeft(`
 alpaca chat — open the chat interface
 
+  --local              talk to the ollama daemon on this machine
+  --ollama URL         daemon address for --local (default http://127.0.0.1:11434)
   --demo               open the interface with no server, using canned replies
   --profile NAME       which linked server to use (default: the default one)
   --model NAME         start with this model
@@ -29,8 +31,13 @@ alpaca chat — open the chat interface
   --tls                force TLS even on the local network
   --no-discovery       skip the mDNS scan
 
+With nothing linked, chat uses the local daemon on its own. --local forces
+that even when a remote server is the default.
+
 `, "\n"))
 	}
+	local := fs.Bool("local", false, "")
+	ollamaURL := fs.String("ollama", "", "")
 	demo := fs.Bool("demo", false, "")
 	profileName := fs.String("profile", "", "")
 	model := fs.String("model", "", "")
@@ -46,16 +53,30 @@ alpaca chat — open the chat interface
 		return runDemoChat(*model)
 	}
 
-	profiles, profile, err := loadProfile(*profileName)
+	wantLocal := wantsLocal(*local, *ollamaURL)
+	if err := rejectLocalMix(wantLocal, *profileName, *endpoint, *forceTLS, *noDiscovery); err != nil {
+		return err
+	}
+
+	target, err := resolveTarget(*profileName, wantLocal)
 	if err != nil {
+		return err
+	}
+	// The daemon check happens out here, before the interface takes the
+	// screen, so a missing ollama is a message you can read rather than a
+	// flash behind the opening.
+	if err := target.prepare(*ollamaURL); err != nil {
 		return err
 	}
 
 	// Connecting happens inside the interface, behind the opening animation:
 	// racing routes and waiting on an mDNS scan is the slow part of a cold
-	// start, and a blank terminal for those seconds reads as a hang.
+	// start, and a blank terminal for those seconds reads as a hang. A local
+	// daemon is already known to be up; what remains is the in-process gateway.
+	var gate localGate
+	defer gate.Close()
 	connect := func(ctx context.Context) (*client.Client, error) {
-		c, err := client.Connect(ctx, profile, client.Options{
+		c, stop, err := target.dial(ctx, *ollamaURL, *model, buildVersion(), client.Options{
 			ForceEndpoint: *endpoint,
 			ForceTLS:      *forceTLS,
 			SkipDiscovery: *noDiscovery,
@@ -63,9 +84,7 @@ alpaca chat — open the chat interface
 		if err != nil {
 			return nil, err
 		}
-		if err := c.RememberRoute(profiles); err != nil {
-			return nil, err
-		}
+		gate.Hold(stop)
 		return c, nil
 	}
 
@@ -74,7 +93,7 @@ alpaca chat — open the chat interface
 		return err
 	}
 
-	sess, err := pickSession(store, profile, *resume)
+	sess, err := pickSession(store, target.profile, *resume)
 	if err != nil {
 		return err
 	}
@@ -82,7 +101,7 @@ alpaca chat — open the chat interface
 		sess.Model = *model
 	}
 
-	ui := tui.New(connect, store, profiles, profile.Name, sess)
+	ui := tui.New(connect, store, target.profiles, target.profile.Name, sess)
 	// Mouse cell motion is what makes the wheel scroll the transcript and
 	// drag-selection possible. The terminal's own click-drag selection is
 	// captured as a consequence, so the interface provides its own: drag to
@@ -119,39 +138,6 @@ func pickSession(store *session.Store, profile *config.Profile, resume bool) (*s
 	sess := session.New(profile.Model, profile.Name)
 	sess.System = profile.System
 	return sess, nil
-}
-
-// loadProfile resolves a profile by name, or the default.
-func loadProfile(name string) (*config.Profiles, *config.Profile, error) {
-	profiles, err := config.LoadProfiles()
-	if err != nil {
-		return nil, nil, err
-	}
-	profile, err := profiles.Get(name)
-	if err != nil {
-		return nil, nil, err
-	}
-	return profiles, profile, nil
-}
-
-// connectProfile is the shared setup for the non-interactive commands.
-func connectProfile(name string, opts client.Options) (*config.Profiles, *client.Client, error) {
-	profiles, profile, err := loadProfile(name)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	c, err := client.Connect(ctx, profile, opts)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := c.RememberRoute(profiles); err != nil {
-		return nil, nil, err
-	}
-	return profiles, c, nil
 }
 
 // contextWithTimeout is a small helper for the one-shot commands.

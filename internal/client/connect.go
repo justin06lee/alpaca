@@ -44,6 +44,10 @@ const (
 	SourcePublic Source = "public"
 	// SourceDemo is the in-process canned server used by `alpaca chat --demo`.
 	SourceDemo Source = "demo"
+	// SourceLocal is the in-process gateway in front of the Ollama daemon on
+	// this machine. The endpoint is an ephemeral loopback port, so there is
+	// no route worth remembering for next time.
+	SourceLocal Source = "local"
 )
 
 // Route is the connection that won the race.
@@ -56,6 +60,12 @@ type Route struct {
 
 // Describe renders the route for a status bar.
 func (r Route) Describe() string {
+	switch r.Source {
+	case SourceLocal:
+		return "local ollama"
+	case SourceDemo:
+		return "offline demo"
+	}
 	transport := "http"
 	if r.TLS {
 		transport = "tls"
@@ -351,6 +361,15 @@ func schemeFor(useTLS bool) string {
 
 // RememberRoute persists the winning route so the next launch tries it first.
 func (c *Client) RememberRoute(profiles *config.Profiles) error {
+	if profiles == nil || c.profile == nil {
+		return nil
+	}
+	// The local gateway's port is only alive for this process. Persisting it
+	// would make the next launch dial a port nothing is listening on, and then
+	// report the daemon as unreachable. Demo mode has nothing to remember either.
+	if c.route.Source == SourceLocal || c.route.Source == SourceDemo || c.profile.Local {
+		return nil
+	}
 	prof, ok := profiles.Entries[c.profile.Name]
 	if !ok {
 		return nil

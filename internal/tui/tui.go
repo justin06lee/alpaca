@@ -214,10 +214,14 @@ func (m *Model) splashTagline() string {
 	if m.client == nil {
 		return "connecting…"
 	}
-	if m.client.Route().Source == client.SourceDemo {
+	switch m.client.Route().Source {
+	case client.SourceDemo:
 		return "offline demo · canned replies, no network"
+	case client.SourceLocal:
+		return "local ollama"
+	default:
+		return m.profileName + " · " + m.client.Route().Endpoint
 	}
-	return m.profileName + " · " + m.client.Route().Endpoint
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -403,6 +407,9 @@ func (m *Model) handleModels(msg modelsMsg) tea.Cmd {
 		m.sess.Model = m.models[0].ID
 		m.rebuildCache()
 		m.refreshViewport(true)
+	}
+	if len(m.models) == 0 {
+		return m.setStatus("no models installed — run `ollama pull llama3.2` on the server", true)
 	}
 	return nil
 }
