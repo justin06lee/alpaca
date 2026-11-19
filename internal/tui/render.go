@@ -359,11 +359,16 @@ func (m *Model) header() string {
 	if m.client != nil {
 		route := m.client.Route()
 		var meta string
-		if route.Source == client.SourceDemo {
+		switch route.Source {
+		case client.SourceDemo:
 			// No connection exists, so reporting a transport and a latency
 			// would be theatre. Say plainly what this is.
 			meta = fmt.Sprintf("%s · offline demo", m.sess.Model)
-		} else {
+		case client.SourceLocal:
+			// The loopback hop to the in-process gateway is not a route the
+			// way a LAN address is. Name the machine, not a port.
+			meta = fmt.Sprintf("%s · local", m.sess.Model)
+		default:
 			transport := "lan"
 			if route.TLS {
 				transport = "tls"

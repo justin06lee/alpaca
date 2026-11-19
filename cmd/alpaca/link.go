@@ -77,6 +77,10 @@ alpaca link — save a server so this machine can reach it
 			Public:      bundle.Public,
 		}
 		p.Add(profile)
+		// The local daemon becomes the default the first time you chat here.
+		// Linking is a deliberate choice of another machine, so it takes that
+		// default over. A later link leaves a remote default where it is.
+		preferLinkedDefault(p, profile)
 		return nil
 	})
 	if err != nil {

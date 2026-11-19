@@ -148,9 +148,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	if err != nil {
 		return fmt.Errorf("connected to ollama but could not list models: %w", err)
 	}
-	if len(models) == 0 {
-		fmt.Fprintln(os.Stderr, "warning: ollama has no models installed — run `ollama pull llama3.2` first")
-	}
+	warnNoModels(models)
 
 	// --- search -----------------------------------------------------------
 

@@ -1,7 +1,8 @@
 // Command alpaca self-hosts an LLM behind a networked API and chats with it.
 //
-// One binary plays both parts: `alpaca serve` on the machine with Ollama and a
-// GPU, `alpaca chat` everywhere else.
+// One binary plays both parts. `alpaca chat` talks to an Ollama daemon on this
+// machine, and `alpaca serve` publishes that daemon so other machines can chat
+// with it too.
 package main
 
 import (
@@ -104,19 +105,21 @@ func usage() {
 	fmt.Fprint(os.Stderr, strings.TrimLeft(`
 alpaca — self-host a model, use it everywhere
 
-ON THE MACHINE WITH THE MODEL
-  alpaca serve                 start the API and print a connect string
+ON THIS MACHINE
+  alpaca chat                  use the local ollama daemon when nothing is linked
+  alpaca chat --local          use it even if a remote server is linked
+  alpaca serve                 publish the daemon and print a connect string
 
-ON EVERY OTHER MACHINE
+FROM ANYWHERE ELSE
   alpaca link <connect-string> save the server (paste what serve printed)
-  alpaca chat                  open the chat interface
+  alpaca chat                  open the chat interface against the linked server
   alpaca ask "question"        one-shot answer, prints to stdout
 
 A bare "alpaca" is the same as "alpaca chat".
 
 OTHER
-  alpaca models                list models on the server
-  alpaca status                show which servers are linked and reachable
+  alpaca models                list models (local daemon, or the linked server)
+  alpaca status                show the local daemon and which servers are reachable
   alpaca profiles              manage saved servers
   alpaca discover              find alpaca servers on this network
   alpaca version
