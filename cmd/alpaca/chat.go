@@ -46,7 +46,7 @@ that even when a remote server is the default.
 	endpoint := fs.String("endpoint", "", "")
 	forceTLS := fs.Bool("tls", false, "")
 	noDiscovery := fs.Bool("no-discovery", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 

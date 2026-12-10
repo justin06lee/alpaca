@@ -47,7 +47,7 @@ With nothing linked, ask uses the local daemon on its own.
 	model := fs.String("model", "", "")
 	system := fs.String("system", "", "")
 	temperature := fs.Float64("temperature", -1, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -154,7 +154,7 @@ With nothing linked, models uses the local daemon on its own.
 	local := fs.Bool("local", false, "")
 	ollamaURL := fs.String("ollama", "", "")
 	profileName := fs.String("profile", "", "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -195,7 +195,7 @@ With nothing linked, models uses the local daemon on its own.
 
 func runStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -351,7 +351,7 @@ func listProfiles() error {
 func runDiscover(args []string) error {
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
 	timeout := fs.Duration("timeout", 3*time.Second, "how long to scan")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 

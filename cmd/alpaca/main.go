@@ -6,6 +6,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -74,11 +76,56 @@ func main() {
 		os.Exit(2)
 	}
 
-	if err != nil {
+	code, report := exitStatus(err)
+	if report {
 		// Errors are written for a person reading a terminal, so they get a
 		// bare message rather than a Go-style wrapped chain prefix.
 		fmt.Fprintln(os.Stderr, "alpaca: "+err.Error())
-		os.Exit(1)
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+// errHelp is returned by a command whose usage text was asked for and has
+// been printed. That is the command doing what it was told, not a failure.
+var errHelp = errors.New("help requested")
+
+// errUsage marks a mistake on the command line that has already been reported
+// to the user, so main must not print it a second time.
+var errUsage = errors.New("usage error")
+
+// parseFlags parses a subcommand's flags and sorts the two ways that can stop
+// short into the sentinels above.
+//
+// Every flag set uses ContinueOnError, under which the flag package prints the
+// usage text for --help, and the offending flag plus the usage text for a
+// mistake, before returning. Passing its error straight up made main print it
+// again: "flag: help requested" as a failure after the help that was asked
+// for, and every bad flag reported twice.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	err := fs.Parse(args)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, flag.ErrHelp):
+		return errHelp
+	default:
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+}
+
+// exitStatus turns a command's result into the process exit code, and says
+// whether the error still needs printing. Help is success; a usage error is 2,
+// the code an unknown command already gets; anything else is 1.
+func exitStatus(err error) (code int, report bool) {
+	switch {
+	case err == nil, errors.Is(err, errHelp):
+		return 0, false
+	case errors.Is(err, errUsage):
+		return 2, false
+	default:
+		return 1, true
 	}
 }
 

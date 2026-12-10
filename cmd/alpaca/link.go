@@ -31,7 +31,7 @@ alpaca link — save a server so this machine can reach it
 	}
 	name := fs.String("name", "", "")
 	noVerify := fs.Bool("no-verify", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
