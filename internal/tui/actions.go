@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
@@ -298,7 +299,7 @@ func (m *Model) copyLastReply() tea.Cmd {
 	if err := clipboard.WriteAll(msg.Content); err != nil {
 		return m.setStatus("clipboard unavailable: "+err.Error(), true)
 	}
-	return m.setStatus(fmt.Sprintf("copied %d characters", len(msg.Content)), false)
+	return m.setStatus(fmt.Sprintf("copied %d characters", utf8.RuneCountInString(msg.Content)), false)
 }
 
 // quit saves everything worth keeping, then exits.

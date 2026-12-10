@@ -218,6 +218,22 @@ func TestSlashSystemSetsAndClears(t *testing.T) {
 	}
 }
 
+// Counts shown to the user as characters are characters, not UTF-8 bytes.
+func TestStatusCountsCharactersNotBytes(t *testing.T) {
+	m := newTestModel(t)
+
+	m.runSlash("/system Réponds en français.") // 20 characters, 22 bytes
+	if !strings.Contains(m.status, "(20 chars)") {
+		t.Errorf("status = %q, want the prompt's 20 characters", m.status)
+	}
+
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "日本語です"}) // 5 characters, 15 bytes
+	m.copyLastReply()
+	if m.status != "copied 5 characters" {
+		t.Errorf("status = %q, want %q", m.status, "copied 5 characters")
+	}
+}
+
 func TestSlashClearKeepsModelAndSystem(t *testing.T) {
 	m := newTestModel(t)
 	m.sess.System = "be brief"

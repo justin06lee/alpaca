@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
@@ -77,7 +78,7 @@ func (a attachment) label(i int) string {
 	}
 	if a.lines == 1 {
 		// A one-line paste only lands here by being enormous.
-		return fmt.Sprintf("[#%d · %d chars pasted]", i+1, len(a.content))
+		return fmt.Sprintf("[#%d · %d chars pasted]", i+1, utf8.RuneCountInString(a.content))
 	}
 	return fmt.Sprintf("[#%d · %d lines pasted]", i+1, a.lines)
 }
@@ -95,8 +96,11 @@ func (m *Model) handlePaste(text string) tea.Cmd {
 		return cmd
 	}
 
+	// Characters, not bytes: the limit is about how much lands in a small
+	// box, and a short paragraph of Japanese is three times its length in
+	// UTF-8.
 	lines := strings.Count(text, "\n") + 1
-	if lines > pasteLineLimit || len(text) > pasteCharLimit {
+	if lines > pasteLineLimit || utf8.RuneCountInString(text) > pasteCharLimit {
 		m.attachments = append(m.attachments, attachment{
 			kind: attachText, content: text, lines: lines,
 		})

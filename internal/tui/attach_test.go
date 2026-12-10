@@ -119,6 +119,33 @@ func TestBigPasteBecomesAChip(t *testing.T) {
 	}
 }
 
+// The paste limit counts characters. Counted in bytes, a paragraph of CJK
+// text — three bytes a character — was staged as a chip at a third of the
+// length the limit names.
+func TestPasteLimitCountsCharactersNotBytes(t *testing.T) {
+	m := readyModel(t)
+
+	short := strings.Repeat("語", 150) // 450 bytes, well under 400 characters
+	m.Update(pasteKey(short))
+	if len(m.attachments) != 0 {
+		t.Fatalf("a %d-character paste was staged as a chip", 150)
+	}
+	if m.input.Value() != short {
+		t.Errorf("composer holds %d characters, want the 150 pasted", len([]rune(m.input.Value())))
+	}
+
+	// Past the limit it is a chip, and the chip counts the same way.
+	m.input.Reset()
+	long := strings.Repeat("語", pasteCharLimit+1)
+	m.Update(pasteKey(long))
+	if len(m.attachments) != 1 {
+		t.Fatalf("%d attachments after a %d-character paste, want 1", len(m.attachments), pasteCharLimit+1)
+	}
+	if got, want := m.attachments[0].label(0), "[#1 · 401 chars pasted]"; got != want {
+		t.Errorf("chip label = %q, want %q", got, want)
+	}
+}
+
 func TestChipFocusViewAndDelete(t *testing.T) {
 	m := readyModel(t)
 	m.Update(pasteKey(strings.Repeat("needle in the paste\n", 10)))

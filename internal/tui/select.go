@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
@@ -121,7 +122,7 @@ func (m *Model) copySelection() tea.Cmd {
 	if lines := strings.Count(text, "\n") + 1; lines > 1 {
 		return m.setStatus(fmt.Sprintf("copied selection · %d lines", lines), false)
 	}
-	return m.setStatus(fmt.Sprintf("copied selection · %d chars", len(text)), false)
+	return m.setStatus(fmt.Sprintf("copied selection · %d chars", utf8.RuneCountInString(text)), false)
 }
 
 // clearSelection drops any highlight; cheap enough to call on every event

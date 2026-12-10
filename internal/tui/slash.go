@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -126,7 +127,7 @@ func (m *Model) setSystem(text string) tea.Cmd {
 	if text == "" {
 		return tea.Batch(m.persist(), m.setStatus("system prompt cleared", false))
 	}
-	return tea.Batch(m.persist(), m.setStatus("system prompt set ("+fmt.Sprint(len(text))+" chars)", false))
+	return tea.Batch(m.persist(), m.setStatus(fmt.Sprintf("system prompt set (%d chars)", utf8.RuneCountInString(text)), false))
 }
 
 // clearMessages empties the current chat but keeps the model and system prompt.
