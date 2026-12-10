@@ -179,7 +179,7 @@ func TestReportServersKeepsNameOrder(t *testing.T) {
 
 	alpha := statusGateway(t, "alpha", nil)
 	gamma := statusGateway(t, "gamma", nil)
-	profiles := seedServers(t, map[string]string{
+	seedServers(t, map[string]string{
 		"alpha": alpha,
 		"beta":  "127.0.0.1:1", // refused: nothing listens there
 		"gamma": gamma,
