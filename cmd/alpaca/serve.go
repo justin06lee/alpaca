@@ -197,7 +197,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	listenAddr := net.JoinHostPort(*bind, strconv.Itoa(*port))
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		if strings.Contains(err.Error(), "address already in use") {
+		if addrInUse(err) {
 			return fmt.Errorf("port %d is already in use — stop whatever is using it, "+
 				"or pick another with --port", *port)
 		}
@@ -357,6 +357,28 @@ alpaca serve — expose the local ollama daemon as a networked API
 		}
 	}
 	return nil
+}
+
+// wsaeaddrinuse is Winsock's "address in use". Windows reports that rather
+// than the errno, and package syscall has no name for it.
+const wsaeaddrinuse = syscall.Errno(10048)
+
+// addrInUse reports whether a listen failed because the port is taken.
+//
+// It asks the error rather than reading it: the wording is the system's
+// strerror text and is not the same everywhere. On unix the chain unwraps to
+// EADDRINUSE. On Windows syscall.EADDRINUSE is a constant Go invented, which
+// the system never returns, so the Winsock code is checked by value instead.
+// The substring test stays as a fallback for an error that reaches here
+// already flattened to text.
+func addrInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaeaddrinuse) {
+		return true
+	}
+	return strings.Contains(err.Error(), "address already in use")
 }
 
 // listenerPort reports the TCP port a listener holds, which is not the one

@@ -213,3 +213,45 @@ func TestListenerPortIsTheOneActuallyBound(t *testing.T) {
 type notTCP struct{ net.Listener }
 
 func (notTCP) Addr() net.Addr { return &net.UnixAddr{Name: "alpaca.sock", Net: "unix"} }
+
+// "Already in use" is recognised from the error's value, by really colliding
+// with a bound port, instead of from the English text of the message.
+func TestAddrInUse(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer held.Close()
+
+	second, err := net.Listen("tcp", held.Addr().String())
+	if err == nil {
+		second.Close()
+		t.Skip("this system allowed the same address to be bound twice")
+	}
+	if !addrInUse(err) {
+		t.Errorf("addrInUse(%v) = false for a port that is held", err)
+	}
+	// The value, not the wording: the same error as another locale would
+	// phrase it.
+	if !addrInUse(reworded{err}) {
+		t.Errorf("addrInUse only recognised %v by its English text", err)
+	}
+
+	if addrInUse(nil) {
+		t.Error("addrInUse(nil) = true")
+	}
+	// Some other reason a listen fails is not a port collision.
+	_, err = net.Listen("tcp", "256.256.256.256:0")
+	if err == nil {
+		t.Fatal("listening on an impossible address succeeded")
+	}
+	if addrInUse(err) {
+		t.Errorf("addrInUse(%v) = true for an unrelated listen failure", err)
+	}
+}
+
+// reworded keeps an error's chain and replaces its message.
+type reworded struct{ cause error }
+
+func (r reworded) Error() string { return "adresse déjà utilisée" }
+func (r reworded) Unwrap() error { return r.cause }
