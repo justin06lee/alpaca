@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,7 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// maxResponseBytes bounds how much of a search response is read. A page of
+// JSON results is a few hundred kilobytes at most; the cap is there so a
+// misbehaving instance, or a url that is not SearXNG at all, cannot make the
+// gateway buffer without limit.
+const maxResponseBytes = 8 << 20
 
 // SearXNG queries a self-hosted SearXNG instance.
 //
@@ -116,7 +124,7 @@ func (s *SearXNG) Search(ctx context.Context, query string, limit int) ([]Result
 	var payload struct {
 		Results []searxResult `json:"results"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("searxng: unreadable response (is %s really a SearXNG instance?): %w",
 			s.base.Host, err)
 	}
@@ -130,18 +138,22 @@ func (s *SearXNG) Search(ctx context.Context, query string, limit int) ([]Result
 // outright saves a long detour through the instance's documentation.
 func (s *SearXNG) describeFailure(resp *http.Response) error {
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	body := strings.TrimSpace(string(snippet))
+	// An error page is whatever the instance, or a proxy in front of it, felt
+	// like sending — Latin-1 as readily as UTF-8. Bytes that are not valid
+	// UTF-8 are replaced rather than dropped, so the excerpt still shows that
+	// something was there.
+	body := strings.ToValidUTF8(strings.TrimSpace(string(snippet)), "\uFFFD")
 
 	switch resp.StatusCode {
 	case http.StatusForbidden:
-		return fmt.Errorf("searxng: the instance refused a JSON search (403).\n" +
+		return errors.New("searxng: the instance refused a JSON search (403).\n" +
 			"  SearXNG ships with JSON output disabled. In its settings.yml add:\n" +
 			"    search:\n" +
 			"      formats:\n" +
 			"        - html\n" +
 			"        - json\n" +
 			"  then restart it. If that is already set, the bot limiter may be blocking\n" +
-			"  alpaca — set server.limiter to false for a local-only instance.")
+			"  alpaca — set server.limiter to false for a local-only instance")
 	case http.StatusNotFound:
 		return fmt.Errorf("searxng: %s has no /search endpoint — check the url points at the "+
 			"instance root", s.base.Host)
@@ -149,7 +161,7 @@ func (s *SearXNG) describeFailure(resp *http.Response) error {
 		return fmt.Errorf("searxng: rate limited by the instance (429)")
 	default:
 		if len(body) > 200 {
-			body = body[:200] + "…"
+			body = cutAtRune(body, 200) + "…"
 		}
 		return fmt.Errorf("searxng: instance returned %d: %s", resp.StatusCode, body)
 	}
@@ -189,11 +201,24 @@ func collapse(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	cut := s[:max]
+	cut := cutAtRune(s, max)
 	if idx := strings.LastIndex(cut, " "); idx > max/2 {
 		cut = cut[:idx]
 	}
 	return cut + "…"
+}
+
+// cutAtRune shortens s to at most max bytes without splitting a multi-byte
+// character. A cut that lands mid-rune leaves invalid UTF-8, which reaches the
+// model and the user as U+FFFD once it has been through JSON.
+func cutAtRune(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
 }
 
 // Ping checks the instance is up without running a search.

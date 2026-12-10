@@ -86,7 +86,8 @@ func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 	if err != nil {
 		// Do not cache a failure — the daemon may be momentarily unreachable,
 		// and the next request should try again rather than be stuck at false.
-		s.log.Warn("tool capability lookup failed", "model", model, "err", err)
+		s.log.Log(ctx, levelUnlessGone(ctx, slog.LevelWarn),
+			"tool capability lookup failed", "model", model, "err", err)
 		return false
 	}
 
@@ -102,6 +103,16 @@ func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 	s.toolCapable[model] = supported
 	s.capMu.Unlock()
 	return supported
+}
+
+// levelUnlessGone picks the level for reporting a failed call made on a
+// client's behalf: the given one, or debug when ctx is already done. A lookup
+// cut short because the client hung up did not fail in any way worth raising.
+func levelUnlessGone(ctx context.Context, level slog.Level) slog.Level {
+	if ctx.Err() != nil {
+		return slog.LevelDebug
+	}
+	return level
 }
 
 // Handler returns the fully wired HTTP handler.
@@ -153,19 +164,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	ollamaInfo := map[string]any{"url": s.opts.Ollama.BaseURL()}
+	if version, err := s.opts.Ollama.Version(r.Context()); err == nil {
+		ollamaInfo["version"] = version
+	} else {
+		// Report the daemon being down rather than failing the whole request:
+		// a client asking for info while ollama restarts still wants the rest.
+		ollamaInfo["error"] = err.Error()
+	}
+
 	info := map[string]any{
 		"id":      s.opts.ID,
 		"name":    s.opts.Name,
 		"version": s.opts.Version,
-		"ollama":  map[string]any{"url": s.opts.Ollama.BaseURL()},
-	}
-
-	if version, err := s.opts.Ollama.Version(r.Context()); err == nil {
-		info["ollama"].(map[string]any)["version"] = version
-	} else {
-		// Report the daemon being down rather than failing the whole request:
-		// a client asking for info while ollama restarts still wants the rest.
-		info["ollama"].(map[string]any)["error"] = err.Error()
+		"ollama":  ollamaInfo,
 	}
 	if models, err := s.opts.Ollama.Models(r.Context()); err == nil {
 		info["models"] = len(models)
@@ -178,6 +190,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, info)
 }
+
+// statusClientClosedRequest is nginx's convention for a request the client
+// abandoned before any response was sent. It only ever appears in the log.
+const statusClientClosedRequest = 499
 
 // logRequests records completed requests at debug level, and slow or failed
 // ones more loudly.
@@ -192,16 +208,23 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(rec, r)
 
+		status := rec.status
 		level := slog.LevelDebug
-		if rec.status >= 500 {
+		switch {
+		case !rec.wrote && r.Context().Err() != nil:
+			// The client left before anything was sent. No status ever went
+			// out, and the recorder's untouched default would log this as a
+			// 200 that never happened.
+			status = statusClientClosedRequest
+		case status >= 500:
 			level = slog.LevelError
-		} else if rec.status >= 400 {
+		case status >= 400:
 			level = slog.LevelWarn
 		}
 		s.log.Log(r.Context(), level, "request",
 			"method", r.Method,
 			"path", r.URL.Path,
-			"status", rec.status,
+			"status", status,
 			"remote", clientIP(r),
 			"duration", time.Since(start).Round(time.Millisecond),
 		)

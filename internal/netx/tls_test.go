@@ -147,6 +147,12 @@ func TestNormalizeFingerprint(t *testing.T) {
 		{"uppercase", strings.ToUpper(canonical)},
 		{"openssl colons", strings.ToUpper(strings.Join(splitPairs(canonical), ":"))},
 		{"stray spaces", " " + canonical + " "},
+		{"trailing newline", canonical + "\n"},
+		{"windows line ending", canonical + "\r\n"},
+		{"tab", "\t" + canonical},
+		{"wrapped mid-pin", canonical[:40] + "\n" + canonical[40:]},
+		{"wrapped openssl block", strings.ToUpper(strings.Join(splitPairs(canonical), ":\r\n  "))},
+		{"non-breaking space", canonical[:32] + "\u00a0" + canonical[32:]},
 	}
 	for _, tc := range cases {
 		if got := NormalizeFingerprint(tc.in); got != canonical {

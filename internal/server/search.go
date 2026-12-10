@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -77,6 +79,14 @@ func (s *Server) runSearchCall(ctx context.Context, call ollama.ToolCall) (strin
 			call.Function.Name), toolRound{Err: fmt.Errorf("unknown tool %q", call.Function.Name)}
 	}
 
+	if !s.searchEnabled() {
+		// The tool is only offered when there is a provider, but nothing stops
+		// a model or daemon from emitting the call anyway — and calling a nil
+		// provider would panic mid-turn.
+		return "Web search is not available on this server. Answer from what you know.",
+			toolRound{Err: errors.New("web search is not enabled on this server")}
+	}
+
 	query, ok := call.Function.StringArg("query")
 	query = strings.TrimSpace(query)
 	if !ok || query == "" {
@@ -94,7 +104,10 @@ func (s *Server) runSearchCall(ctx context.Context, call ollama.ToolCall) (strin
 
 	results, err := s.opts.Search.Search(searchCtx, query, limit)
 	if err != nil {
-		s.log.Warn("web search failed", "query", query, "error", err)
+		// Judged on ctx, not searchCtx: a search that ran out its own timeout
+		// is a real failure, one abandoned with the request is not.
+		s.log.Log(ctx, levelUnlessGone(ctx, slog.LevelWarn),
+			"web search failed", "query", query, "error", err)
 		// The model gets a plain-language failure so it can fall back to its
 		// own knowledge instead of stalling.
 		return fmt.Sprintf("The web search for %q failed: %v. Answer from what you know, "+

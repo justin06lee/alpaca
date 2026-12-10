@@ -197,3 +197,117 @@ func TestRenewReportsAMovedExternalIP(t *testing.T) {
 		t.Errorf("renew reported port %d, want 8080", port)
 	}
 }
+
+// found is a search result that can be told apart by its external address.
+func found(label string) []upnpConn {
+	return []upnpConn{&fakeIGD{externalIP: label}}
+}
+
+func labels(conns []upnpConn) []string {
+	out := make([]string, 0, len(conns))
+	for _, c := range conns {
+		out = append(out, c.(*fakeIGD).externalIP)
+	}
+	return out
+}
+
+// Each IGD flavour is its own SSDP search that waits out the whole response
+// window. One after another, a network with no UPnP gateway held up `alpaca
+// serve` for three of them. Every search here refuses to finish until all
+// three are under way, which only searches running together can satisfy.
+func TestSearchTogetherRunsTheSearchesConcurrently(t *testing.T) {
+	const n = 3
+	started := make(chan struct{}, n)
+	allStarted := make(chan struct{})
+
+	search := func(label string) func(context.Context) []upnpConn {
+		return func(ctx context.Context) []upnpConn {
+			started <- struct{}{}
+			select {
+			case <-allStarted:
+				return found(label)
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		for i := 0; i < n; i++ {
+			select {
+			case <-started:
+			case <-ctx.Done():
+				return
+			}
+		}
+		close(allStarted)
+	}()
+
+	got := labels(searchTogether(ctx, search("ip2"), search("ip1"), search("ppp1")))
+	if len(got) != n {
+		t.Fatalf("found %v; the searches ran one at a time and waited for each other in vain", got)
+	}
+}
+
+// The order tried is a preference — IP2, IP1, PPP1 — and must be the order the
+// searches were given, whichever happens to answer first.
+func TestSearchTogetherKeepsPreferenceOrder(t *testing.T) {
+	// Each search waits for the one after it, so they finish last to first.
+	ip1Done := make(chan struct{})
+	ppp1Done := make(chan struct{})
+
+	got := labels(searchTogether(context.Background(),
+		func(context.Context) []upnpConn {
+			<-ip1Done
+			return found("ip2")
+		},
+		func(context.Context) []upnpConn {
+			<-ppp1Done
+			defer close(ip1Done)
+			return append(found("ip1-a"), found("ip1-b")...)
+		},
+		func(context.Context) []upnpConn {
+			defer close(ppp1Done)
+			return found("ppp1")
+		},
+	))
+
+	want := []string{"ip2", "ip1-a", "ip1-b", "ppp1"}
+	if len(got) != len(want) {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("found %v, want %v", got, want)
+		}
+	}
+}
+
+// A flavour nobody answered for contributes nothing and breaks nothing.
+func TestSearchTogetherToleratesEmptySearches(t *testing.T) {
+	nothing := func(context.Context) []upnpConn { return nil }
+
+	if got := searchTogether(context.Background(), nothing, nothing, nothing); len(got) != 0 {
+		t.Errorf("found %v, want nothing", labels(got))
+	}
+	got := labels(searchTogether(context.Background(), nothing,
+		func(context.Context) []upnpConn { return found("ip1") }, nothing))
+	if len(got) != 1 || got[0] != "ip1" {
+		t.Errorf("found %v, want only [ip1]", got)
+	}
+}
+
+// A search that errored found nothing; it must not cost the other flavours
+// their results.
+func TestAsConnsDropsAFailedSearch(t *testing.T) {
+	clients := []*fakeIGD{{externalIP: "203.0.113.9"}}
+
+	if got := asConns(clients, errors.New("ssdp: no route to host")); len(got) != 0 {
+		t.Errorf("a failed search yielded %d gateways", len(got))
+	}
+	if got := asConns(clients, nil); len(got) != 1 {
+		t.Errorf("a successful search yielded %d gateways, want 1", len(got))
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/libp2p/zeroconf/v2"
 )
@@ -139,29 +140,120 @@ func browse(ctx context.Context, onResult func(Result) bool) error {
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	quit := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for entry := range entries {
-			result := fromEntry(entry)
-			if result.ID == "" || len(result.Endpoints) == 0 {
-				continue // not one of ours, or unusable
-			}
-			if !onResult(result) {
-				cancel()
-				// Keep draining so the resolver's send never blocks.
-			}
-		}
+		deliver(entries, quit, onResult, cancel)
 	}()
 
 	err := zeroconf.Browse(scanCtx, Service, Domain, entries)
+	// The resolver closes entries when a scan ends, but not when it fails
+	// before starting — no interface that can join the multicast group, say.
+	// Without a second way out, deliver would wait on a channel nobody will
+	// ever close, and `alpaca discover` would hang instead of reporting why.
+	// Closing entries here is not an option: on the normal path the resolver
+	// already has, and a second close panics.
+	close(quit)
 	<-done
 	return err
 }
 
+// deliver hands each usable answer to onResult until it returns false, then
+// calls stop. It keeps reading after that, so the resolver's send never
+// blocks — but nothing read after the stop is delivered.
+//
+// It returns when entries is closed, or once quit is closed and entries has
+// nothing left buffered. quit must only be closed after the resolver has
+// stopped sending.
+func deliver(entries <-chan *zeroconf.ServiceEntry, quit <-chan struct{}, onResult func(Result) bool, stop func()) {
+	stopped := false
+	handle := func(entry *zeroconf.ServiceEntry) {
+		if stopped {
+			return
+		}
+		result := fromEntry(entry)
+		if result.ID == "" || len(result.Endpoints) == 0 {
+			return // not one of ours, or unusable
+		}
+		if !onResult(result) {
+			stopped = true
+			stop()
+		}
+	}
+
+	for {
+		select {
+		case entry, ok := <-entries:
+			if !ok {
+				return
+			}
+			handle(entry)
+		case <-quit:
+			// Answers that arrived just before the scan ended are still
+			// waiting in the buffer; they count.
+			for {
+				select {
+				case entry, ok := <-entries:
+					if !ok {
+						return
+					}
+					handle(entry)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+// Caps, in characters, on the text an answer may carry. Each is well above
+// anything alpaca itself advertises: an id is 12 hex digits, and a SHA-256
+// fingerprint is 64, or 95 written with colons.
+const (
+	maxNameLen        = 128
+	maxIDLen          = 64
+	maxFingerprintLen = 160
+)
+
+// sanitize makes a string from an mDNS answer safe to print, and bounded.
+//
+// Answers are unauthenticated: any device on the LAN can send one, and
+// `alpaca discover` prints these fields to a terminal. Left as they arrive,
+// an escape sequence in a name could clear the screen, retitle the window, or
+// draw a convincing line of fake output.
+func sanitize(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || isBidiControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if runes := []rune(s); len(runes) > max {
+		s = string(runes[:max])
+	}
+	return s
+}
+
+// isBidiControl reports whether r is one of Unicode's bidirectional controls:
+// the marks, embeddings, overrides, and isolates. They are format characters
+// rather than control characters, so unicode.IsControl lets them through, yet
+// on a terminal they reorder the text around them — enough to make one name
+// read as another. The rest of the format category stays: the zero-width
+// joiners in it are a legitimate part of names in several scripts.
+func isBidiControl(r rune) bool {
+	switch {
+	case r == '\u061C', r == '\u200E', r == '\u200F':
+		return true
+	case r >= '\u202A' && r <= '\u202E', r >= '\u2066' && r <= '\u2069':
+		return true
+	}
+	return false
+}
+
 // fromEntry converts an mDNS answer into a Result.
 func fromEntry(entry *zeroconf.ServiceEntry) Result {
-	r := Result{Name: entry.Instance}
+	r := Result{Name: sanitize(entry.Instance, maxNameLen)}
 	for _, txt := range entry.Text {
 		key, value, found := strings.Cut(txt, "=")
 		if !found {
@@ -169,11 +261,11 @@ func fromEntry(entry *zeroconf.ServiceEntry) Result {
 		}
 		switch key {
 		case keyID:
-			r.ID = value
+			r.ID = sanitize(value, maxIDLen)
 		case keyName:
-			r.Name = value
+			r.Name = sanitize(value, maxNameLen)
 		case keyFingerprint:
-			r.Fingerprint = value
+			r.Fingerprint = sanitize(value, maxFingerprintLen)
 		}
 	}
 

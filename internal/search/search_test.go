@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func newSearx(t *testing.T, handler http.HandlerFunc) *SearXNG {
@@ -107,6 +109,120 @@ func TestSnippetsAreTruncated(t *testing.T) {
 	}
 	if !strings.HasSuffix(results[0].Snippet, "…") {
 		t.Errorf("truncated snippet should be marked: %q", results[0].Snippet)
+	}
+}
+
+// The cap is counted in bytes, and a cut that lands inside a multi-byte
+// character leaves invalid UTF-8 — which reaches the model as U+FFFD. The
+// first three cases put a character across the cap; the last checks that
+// breaking at a space still works when the words are not ASCII.
+func TestTruncatedSnippetsStayValidUTF8(t *testing.T) {
+	cases := map[string]string{
+		"cjk without spaces": strings.Repeat("検索結果の抜粋", 40),
+		"emoji":              "x" + strings.Repeat("🦙", 120),
+		"accented":           "x" + strings.Repeat("é", 300),
+		"accented words":     strings.Repeat("déjà-vu-éééééé ", 40),
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newSearx(t, func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"results": []map[string]string{
+					{"title": "T", "url": "https://x.example", "content": text},
+				}})
+			})
+
+			results, err := p.Search(context.Background(), "q", 1)
+			if err != nil {
+				t.Fatalf("Search: %v", err)
+			}
+			got := results[0].Snippet
+			if !utf8.ValidString(got) {
+				t.Errorf("snippet was cut mid-character: %q", got)
+			}
+			if !strings.HasSuffix(got, "…") {
+				t.Errorf("truncated snippet should be marked: %q", got)
+			}
+			kept := strings.TrimSuffix(got, "…")
+			if len(kept) > 320 {
+				t.Errorf("snippet keeps %d bytes, want it capped at 320", len(kept))
+			}
+			if !strings.HasPrefix(text, kept) {
+				t.Errorf("snippet %q is not a prefix of the original", got)
+			}
+		})
+	}
+}
+
+// The same cut applies to the excerpt of an error page quoted back to the user.
+func TestLongErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
+	p := newSearx(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, strings.Repeat("エラー", 100))
+	})
+
+	_, err := p.Search(context.Background(), "q", 5)
+	if err == nil {
+		t.Fatal("Search succeeded against a 500")
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Errorf("error excerpt was cut mid-character: %q", err)
+	}
+	if !strings.HasSuffix(err.Error(), "…") {
+		t.Errorf("truncated excerpt should be marked: %q", err)
+	}
+	if !strings.Contains(err.Error(), "500") {
+		t.Errorf("error = %q, want the status code", err)
+	}
+}
+
+// An error page need not be UTF-8 at all. Quoted raw, its bytes would put
+// invalid text into an error that is logged, shown to the user, and handed to
+// the model.
+func TestNonUTF8ErrorBodyIsMadeValid(t *testing.T) {
+	// "Erreur interne : le service a échoué" in Latin-1, where é is the single
+	// byte 0xE9 — not a valid UTF-8 sequence on its own.
+	const latin1 = "Erreur interne : le service a \xe9chou\xe9. "
+
+	for name, page := range map[string]string{
+		"short": latin1,
+		"long":  strings.Repeat(latin1, 20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSearx(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, page)
+			})
+
+			_, err := p.Search(context.Background(), "q", 5)
+			if err == nil {
+				t.Fatal("Search succeeded against a 500")
+			}
+			msg := err.Error()
+			if !utf8.ValidString(msg) {
+				t.Errorf("error carries invalid UTF-8: %q", msg)
+			}
+			// The readable part survives, and the unreadable bytes are marked
+			// rather than silently removed.
+			if !strings.Contains(msg, "Erreur interne : le service a \uFFFDchou\uFFFD") {
+				t.Errorf("error = %q, want the excerpt with its bad bytes replaced", msg)
+			}
+			if name == "long" && !strings.HasSuffix(msg, "…") {
+				t.Errorf("truncated excerpt should be marked: %q", msg)
+			}
+		})
+	}
+}
+
+// A result page is small. Whatever is on the other end of the url must not be
+// able to make the gateway read an unbounded body into memory.
+func TestOversizedResponseIsRefused(t *testing.T) {
+	p := newSearx(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"results":[{"title":"T","url":"https://x.example","content":"%s"}]}`,
+			strings.Repeat("a", maxResponseBytes))
+	})
+
+	if _, err := p.Search(context.Background(), "q", 1); err == nil {
+		t.Fatal("Search accepted a response larger than the cap")
 	}
 }
 
