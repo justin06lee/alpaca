@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -235,8 +234,7 @@ func runStatus(args []string) error {
 // statusBudget is how long `alpaca status` gives each linked server to answer.
 const statusBudget = 8 * time.Second
 
-// serverStatus is what one linked server answered. It is held until every
-// probe is in, so the listing can be printed in order.
+// serverStatus is what one linked server answered.
 type serverStatus struct {
 	name   string
 	client *client.Client // nil when the server is unreachable
@@ -246,58 +244,68 @@ type serverStatus struct {
 
 // reportServers prints the status of every linked server to w, in name order,
 // and returns how many there were.
+//
+// The servers are probed together, and each one's block is printed as soon as
+// it and every block before it is ready. A server that answers at once is on
+// screen at once, even while a later one is still running out its budget.
 func reportServers(w io.Writer, profiles *config.Profiles, budget time.Duration, opts client.Options) int {
-	var names []string
+	var servers []*config.Profile
 	for _, name := range profiles.Names() {
-		if profiles.Entries[name].Local {
+		profile := profiles.Entries[name]
+		if profile.Local {
 			// The local daemon is reported separately. Dialling this profile
 			// as if it were a linked server would look for a route it has
 			// never had.
 			continue
 		}
-		names = append(names, name)
+		servers = append(servers, profile)
 	}
 
-	for _, status := range probeServers(profiles, names, budget, opts) {
+	for _, pending := range probeServers(servers, budget, opts) {
+		status := <-pending
 		status.write(w, status.name == profiles.Default)
 		if status.client != nil {
-			// Deliberately here and not in the probe: this updates the shared
-			// profiles and takes the on-disk lock, so it runs one server at a
-			// time, once nothing is probing any more.
+			// Deliberately here and not in the probe: this takes the on-disk
+			// lock, so it runs one server at a time. Later probes may still be
+			// in flight, which is safe because it writes only this server's
+			// entry and each probe was handed its own entry before it began.
 			_ = status.client.RememberRoute(profiles)
 		}
 	}
-	return len(names)
+	return len(servers)
 }
 
-// probeServers dials the named profiles all at once and returns their answers
-// in the order the names were given.
+// probeServers dials the servers all at once and returns one channel per
+// server, in the order given, each delivering that server's answer when it is
+// in.
 //
 // One after another, every unreachable server cost its whole budget before
 // the next was even tried: three of them made `alpaca status` take 24 seconds
 // to say so. Together they take as long as the slowest.
-func probeServers(profiles *config.Profiles, names []string, budget time.Duration, opts client.Options) []serverStatus {
-	statuses := make([]serverStatus, len(names))
-	var wg sync.WaitGroup
-	for i, name := range names {
-		wg.Add(1)
+//
+// The goroutines are given the profiles themselves, never the store they came
+// from, so nothing here reads the shared map while the caller is using it.
+func probeServers(servers []*config.Profile, budget time.Duration, opts client.Options) []<-chan serverStatus {
+	pending := make([]<-chan serverStatus, len(servers))
+	for i, profile := range servers {
+		// Buffered, so a probe never waits on the reader to finish.
+		answer := make(chan serverStatus, 1)
+		pending[i] = answer
 		go func() {
-			defer wg.Done()
 			ctx, cancel := contextWithTimeout(budget)
 			defer cancel()
 
-			status := serverStatus{name: name}
-			status.client, status.err = client.Connect(ctx, profiles.Entries[name], opts)
+			status := serverStatus{name: profile.Name}
+			status.client, status.err = client.Connect(ctx, profile, opts)
 			if status.err == nil {
 				// Best effort: a server that connects but will not describe
 				// itself is still reachable.
 				status.info, _ = status.client.Info(ctx)
 			}
-			statuses[i] = status
+			answer <- status
 		}()
 	}
-	wg.Wait()
-	return statuses
+	return pending
 }
 
 // write prints one server's entry in the status listing.

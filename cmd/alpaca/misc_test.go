@@ -305,16 +305,145 @@ func TestProbeServersDialsThemTogether(t *testing.T) {
 	t.Cleanup(func() { close(giveUp) })
 	profiles := seedServers(t, endpoints, "alpha")
 
-	statuses := probeServers(profiles, names, 3*time.Second, client.Options{SkipDiscovery: true})
-	if len(statuses) != len(names) {
-		t.Fatalf("got %d statuses for %d servers", len(statuses), len(names))
+	var servers []*config.Profile
+	for _, name := range names {
+		servers = append(servers, profiles.Entries[name])
 	}
-	for i, status := range statuses {
+	pending := probeServers(servers, 3*time.Second, client.Options{SkipDiscovery: true})
+	if len(pending) != len(names) {
+		t.Fatalf("got %d answers for %d servers", len(pending), len(names))
+	}
+	for i, answer := range pending {
+		status := <-answer
 		if status.name != names[i] {
 			t.Errorf("status %d is for %q, want %q: the order was not kept", i, status.name, names[i])
 		}
 		if status.err != nil {
 			t.Errorf("%s: %v\n(its probe did not overlap with the others)", status.name, status.err)
 		}
+	}
+}
+
+// watchedBuffer is a writer the test can read while something else is still
+// writing to it.
+type watchedBuffer struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	written chan struct{}
+}
+
+func newWatchedBuffer() *watchedBuffer {
+	return &watchedBuffer{written: make(chan struct{}, 1)}
+}
+
+func (b *watchedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n, err := b.buf.Write(p)
+	select {
+	case b.written <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (b *watchedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitFor reports whether want shows up in the buffer within limit.
+func (b *watchedBuffer) waitFor(want string, limit time.Duration) bool {
+	deadline := time.After(limit)
+	for {
+		if strings.Contains(b.String(), want) {
+			return true
+		}
+		select {
+		case <-b.written:
+		case <-deadline:
+			return strings.Contains(b.String(), want)
+		}
+	}
+}
+
+// A server that answers at once is listed at once. Its block must not wait
+// for a slower server further down, which here does not answer until the test
+// lets it: holding everything for the slowest would leave the listing empty.
+func TestReportServersPrintsEachBlockAsSoonAsItCan(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	asked := make(chan struct{})
+	release := make(chan struct{})
+	var askedOnce, releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+
+	fast := statusGateway(t, "alpha", nil)
+	slow := statusGateway(t, "beta", func() {
+		askedOnce.Do(func() { close(asked) })
+		<-release
+	})
+	// Registered after the servers so it runs before their shutdown, which
+	// waits for the held handler to return.
+	t.Cleanup(letGo)
+	profiles := seedServers(t, map[string]string{"alpha": fast, "beta": slow}, "alpha")
+
+	out := newWatchedBuffer()
+	finished := make(chan int, 1)
+	go func() {
+		finished <- reportServers(out, profiles, 10*time.Second, client.Options{SkipDiscovery: true})
+	}()
+
+	// beta has been asked and is being held, so it cannot have finished.
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow server was never probed")
+	}
+	// Well inside the four seconds a held probe takes to give up on its own,
+	// so this cannot pass by the slow server simply timing out.
+	if !out.waitFor("alpaca 1.0\n\n", 2*time.Second) {
+		t.Fatalf("the fast server's block was held back for the slow one; so far:\n%q", out.String())
+	}
+	early := out.String()
+	if !strings.HasPrefix(early, "* alpha\n    "+fast+" via hint") {
+		t.Errorf("the first block is not the fast server's:\n%s", early)
+	}
+	if strings.Contains(early, "beta") {
+		t.Errorf("the slow server was listed before it answered:\n%s", early)
+	}
+	select {
+	case <-finished:
+		t.Fatal("reportServers returned while a server was still being probed")
+	default:
+	}
+
+	// Its route is remembered as it is printed, while the other probe is
+	// still in flight; under -race this is also the check that doing so is safe.
+	remembered := false
+	for start := time.Now(); time.Since(start) < 5*time.Second && !remembered; time.Sleep(5 * time.Millisecond) {
+		saved, err := config.LoadProfiles()
+		if err != nil {
+			t.Fatalf("reload: %v", err)
+		}
+		remembered = saved.Entries["alpha"].LastGood == fast
+	}
+	if !remembered {
+		t.Error("the fast server's route was not saved until the slow one finished")
+	}
+
+	letGo()
+	select {
+	case count := <-finished:
+		if count != 2 {
+			t.Errorf("reported %d servers, want 2", count)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reportServers did not finish after the slow server answered")
+	}
+	rest := strings.TrimPrefix(out.String(), early)
+	if !strings.HasPrefix(rest, "  beta\n    "+slow+" via hint") {
+		t.Errorf("the slow server's block did not follow the fast one's:\n%s", out.String())
 	}
 }
