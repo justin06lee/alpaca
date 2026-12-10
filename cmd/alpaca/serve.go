@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/justin06lee/alpaca/internal/config"
@@ -84,6 +85,9 @@ alpaca serve — expose the local ollama daemon as a networked API
 	verbose := fs.Bool("verbose", false, "")
 
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := validatePublic(*publicAddr); err != nil {
 		return err
 	}
 
@@ -347,6 +351,36 @@ alpaca serve — expose the local ollama daemon as a networked API
 		case <-time.After(6 * time.Second):
 			log.Warn("gave up waiting for the router to release the port forward")
 		}
+	}
+	return nil
+}
+
+// validatePublic checks --public before anything has been started.
+//
+// The address goes into the certificate's SANs and the connect string. A
+// malformed one was dropped from the first without a word and refused by the
+// second, but only once the port was bound, mDNS was announcing, and the
+// router had been asked for a forward. Empty means the flag was not given.
+func validatePublic(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	malformed := fmt.Errorf("--public wants HOST:PORT, e.g. home.example.com:8080 (got %q)", addr)
+
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return malformed
+	}
+	// The same characters the connect string refuses in a host, so nothing
+	// passes here only to be turned away later.
+	if strings.ContainsAny(host, `/?#@\`) || strings.ContainsFunc(addr, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return malformed
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Errorf("--public wants HOST:PORT with a port from 1 to 65535, "+
+			"e.g. home.example.com:8080 (got %q)", addr)
 	}
 	return nil
 }

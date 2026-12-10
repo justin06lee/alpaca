@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/justin06lee/alpaca/internal/connect"
 )
 
 func TestCertHostsAlwaysCoverLoopback(t *testing.T) {
@@ -120,5 +122,61 @@ func TestShortenErrorKeepsTheBannerReadable(t *testing.T) {
 	multi := errors.New("first line\nsecond line")
 	if got := shortenError(multi); !strings.Contains(got, "first line") || strings.Contains(got, "second") {
 		t.Errorf("shortenError kept the wrong line: %q", got)
+	}
+}
+
+// --public is checked before anything starts. It used to be noticed only when
+// the connect string was built, by which point the port was bound, mDNS was
+// announcing, and the router had been asked for a forward.
+func TestValidatePublic(t *testing.T) {
+	for _, ok := range []string{
+		"", // not given
+		"1.2.3.4:8080",
+		"[2001:db8::1]:8443",
+		"home.example.com:8080",
+		"home.example.com:65535",
+	} {
+		if err := validatePublic(ok); err != nil {
+			t.Errorf("validatePublic(%q) = %v, want it accepted", ok, err)
+		}
+	}
+
+	for _, bad := range []string{
+		"example.com",             // no port
+		":8080",                   // no host
+		"host:0",                  // not a usable port
+		"host:port",               // not a number
+		"host:65536",              // out of range
+		"host:-1",                 // a sign is not a port
+		"2001:db8::1:8443",        // IPv6 without brackets
+		"http://example.com:8080", // a URL, not an address
+		"user@example.com:8080",   // URL syntax the connect string refuses
+		"example.com:8080/path",   //
+		"home example.com:8080",   // whitespace
+		"home.example.com:8080\n", //
+	} {
+		err := validatePublic(bad)
+		if err == nil {
+			t.Errorf("validatePublic(%q) accepted a malformed address", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "HOST:PORT") {
+			t.Errorf("validatePublic(%q) = %v, want it to show the expected shape", bad, err)
+		}
+	}
+}
+
+// Anything validatePublic lets through must also be acceptable to the connect
+// string, or the late failure it exists to prevent comes straight back.
+func TestValidatePublicAgreesWithTheConnectString(t *testing.T) {
+	for _, addr := range []string{
+		"1.2.3.4:8080", "[2001:db8::1]:8443", "home.example.com:8080",
+		"example.com", ":8080", "host:0", "host:port", "user@example.com:8080",
+		"example.com:8080/path", "home example.com:8080", "back\\slash:80", "q?x:80", "h#x:80",
+	} {
+		_, encodeErr := connect.Bundle{ID: "abc123abc123", Key: "k", Public: addr}.Encode()
+		if validErr := validatePublic(addr); (validErr == nil) != (encodeErr == nil) {
+			t.Errorf("%q: validatePublic = %v but the connect string says %v", addr, validErr, encodeErr)
+		}
 	}
 }
