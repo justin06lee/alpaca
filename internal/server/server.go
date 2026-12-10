@@ -195,8 +195,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 // abandoned before any response was sent. It only ever appears in the log.
 const statusClientClosedRequest = 499
 
-// logRequests records completed requests at debug level, and slow or failed
-// ones more loudly.
+// logRequests records completed requests at debug level and failed ones more
+// loudly: a 4xx as a warning, a 5xx as an error. A request the client
+// abandoned before anything was sent stays at debug, marked 499. The duration
+// is recorded but does not raise the level.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
