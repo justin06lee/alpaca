@@ -89,7 +89,8 @@ func (c *Client) Profile() *config.Profile { return c.profile }
 
 // Options tunes connection behaviour.
 type Options struct {
-	// ForceEndpoint skips the race and uses exactly this host:port.
+	// ForceEndpoint skips the race and uses exactly this host:port. It is
+	// reached over TLS unless it is a loopback or private IP literal.
 	ForceEndpoint string
 	// ForceTLS requires TLS on every route, including LAN ones.
 	ForceTLS bool
@@ -126,7 +127,7 @@ func Connect(ctx context.Context, prof *config.Profile, opts Options) (*Client, 
 	if opts.ForceEndpoint != "" {
 		// An explicit endpoint is an instruction, not a hint: do not race it
 		// against anything.
-		cands = []candidate{{endpoint: opts.ForceEndpoint, tls: opts.ForceTLS, source: SourceHint}}
+		cands = []candidate{forcedCandidate(opts)}
 		opts.SkipDiscovery = true
 	}
 
@@ -234,6 +235,19 @@ func staticCandidates(prof *config.Profile, opts Options) []candidate {
 	add(prof.Public, true, SourcePublic, publicDelay)
 
 	return out
+}
+
+// forcedCandidate builds the single route for an explicit --endpoint.
+//
+// Naming the address chooses where to connect, not whether the API key may
+// cross the internet in cleartext: the same trust boundary applies as for
+// every other route, so only a loopback or private address stays on plain HTTP.
+func forcedCandidate(opts Options) candidate {
+	return candidate{
+		endpoint: opts.ForceEndpoint,
+		tls:      opts.ForceTLS || !trustedEndpoint(opts.ForceEndpoint),
+		source:   SourceHint,
+	}
 }
 
 // discoveredCandidates converts an mDNS answer into race candidates.

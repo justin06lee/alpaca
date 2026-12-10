@@ -228,6 +228,35 @@ func TestForceEndpointSkipsTheRace(t *testing.T) {
 	}
 }
 
+// --endpoint picks the address; it must not also waive the trust boundary. A
+// forced public address or hostname without --tls used to be probed, and then
+// used, over plain HTTP, carrying the API key across the internet in cleartext.
+func TestForcedEndpointHonoursTheTrustBoundary(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		forceTLS bool
+		wantTLS  bool
+	}{
+		{"203.0.113.9:8080", false, true},      // public v4
+		{"[2001:db8::1]:8080", false, true},    // public v6
+		{"home.example.com:8080", false, true}, // hostname: could resolve anywhere
+		{"192.168.1.20:8080", false, false},    // private v4
+		{"127.0.0.1:8080", false, false},       // loopback
+		{"192.168.1.20:8080", true, true},      // --tls wins everywhere
+		{"127.0.0.1:8080", true, true},
+		{"203.0.113.9:8080", true, true},
+	}
+	for _, tc := range cases {
+		got := forcedCandidate(Options{ForceEndpoint: tc.endpoint, ForceTLS: tc.forceTLS})
+		if got.tls != tc.wantTLS {
+			t.Errorf("forced %s (ForceTLS=%v): tls = %v, want %v", tc.endpoint, tc.forceTLS, got.tls, tc.wantTLS)
+		}
+		if got.endpoint != tc.endpoint || got.delay != 0 {
+			t.Errorf("forced %s: candidate = %+v, want that endpoint with no delay", tc.endpoint, got)
+		}
+	}
+}
+
 func TestRememberRoutePersistsTheWinner(t *testing.T) {
 	t.Setenv("ALPACA_HOME", t.TempDir())
 	live := fakeGateway(t, "server-1", nil)
