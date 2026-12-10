@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
 
 // Message is one turn of a conversation.
@@ -171,13 +172,8 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 		// as an error frame; surface it instead of treating it as content. It
 		// is checked ahead of the decode error so a frame that is an error
 		// with something else malformed beside it still reads as the error.
-		if len(frame.Error) > 0 {
-			var failure *struct {
-				Message string `json:"message"`
-			}
-			if json.Unmarshal(frame.Error, &failure) == nil && failure != nil {
-				return fmt.Errorf("server: %s", failure.Message)
-			}
+		if failure := streamFailure(frame.Error); failure != nil {
+			return failure
 		}
 		if err != nil {
 			return fmt.Errorf("unreadable stream frame: %w", err)
@@ -217,6 +213,49 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 	}
 
 	return onChunk(Chunk{Done: true})
+}
+
+// streamFailure turns a frame's "error" member into the error that ends the
+// stream, or nil when the frame has none.
+//
+// Anything there other than null is a failure, whatever its shape. The gateway
+// sends {"message": …}, but other servers send a bare string or an object laid
+// out differently, and skipping what is not recognised is the one wrong
+// answer: the [DONE] that follows would make a failed reply read as a
+// complete one.
+func streamFailure(raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+
+	var object struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &object) == nil && object.Message != "" {
+		return fmt.Errorf("server: %s", object.Message)
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return fmt.Errorf("server: %s", text)
+	}
+
+	// No message to quote, so show what was sent. It is the server's to choose
+	// the size of, so only the start of it.
+	const maxShown = 120
+	shown := raw
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) == nil {
+		shown = compact.Bytes()
+	}
+	if len(shown) > maxShown {
+		cut := maxShown
+		for cut > 0 && !utf8.RuneStart(shown[cut]) {
+			cut--
+		}
+		shown = append(shown[:cut:cut], "…"...)
+	}
+	return fmt.Errorf("server reported an error: %s", shown)
 }
 
 // Models lists what the server can run.

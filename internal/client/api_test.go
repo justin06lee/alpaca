@@ -2,11 +2,13 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/justin06lee/alpaca/internal/config"
 )
@@ -223,9 +225,13 @@ func collectSSE(stream string) (string, error) {
 }
 
 // Each frame is decoded once, and the outcome for every shape of frame is
-// pinned here: an error frame is the server's message, a frame that does not
-// parse is unreadable, and an "error" member that is not an error object is
-// not mistaken for one.
+// pinned here: an error frame ends the stream with the server's message, and a
+// frame that does not parse is unreadable.
+//
+// An "error" member is a failure whatever its shape. Only the gateway's own
+// {"message": …} used to count; a bare string or an object without a usable
+// message was skipped, and with [DONE] right behind it the failed reply came
+// back as a complete one.
 func TestParseSSEFrameOutcomes(t *testing.T) {
 	const content = `data: {"choices":[{"delta":{"content":"ok"}}]}` + "\n\n"
 	const done = "data: [DONE]\n\n"
@@ -233,17 +239,25 @@ func TestParseSSEFrameOutcomes(t *testing.T) {
 	cases := []struct {
 		name    string
 		frame   string
-		wantErr string // substring; empty means the stream completes
+		wantErr string // the whole message, or a prefix ending in "…"; empty means the stream completes
 	}{
 		{"error frame", `{"error":{"message":"gpu ran out of memory"}}`, "server: gpu ran out of memory"},
 		{"error frame with other members", `{"error":{"message":"boom","type":"x"},"choices":[]}`, "server: boom"},
 		{"error beside a malformed member", `{"error":{"message":"boom"},"choices":"oops"}`, "server: boom"},
 		{"error after a malformed member", `{"choices":"oops","error":{"message":"boom"}}`, "server: boom"},
-		{"not json", `{"choices":[`, "unreadable stream frame"},
-		{"wrong shape", `{"choices":"oops"}`, "unreadable stream frame"},
+		{"error is a string", `{"error":"boom"}`, "server: boom"},
+		{"error beside content", `{"error":"boom","choices":[{"delta":{"content":"more"}}]}`, "server: boom"},
+		{"error message is not a string", `{"error":{"message":7}}`, `server reported an error: {"message":7}`},
+		{"error has no message", `{"error":{"code":"overloaded","status":529}}`,
+			`server reported an error: {"code":"overloaded","status":529}`},
+		{"error message is empty", `{"error":{"message":""}}`, `server reported an error: {"message":""}`},
+		{"error is an empty object", `{"error":{}}`, "server reported an error: {}"},
+		{"error is an empty string", `{"error":""}`, `server reported an error: ""`},
+		{"error is a boolean", `{"error":true}`, "server reported an error: true"},
+		{"error is an array", `{"error":[ "a",  "b" ]}`, `server reported an error: ["a","b"]`},
+		{"not json", `{"choices":[`, "unreadable stream frame…"},
+		{"wrong shape", `{"choices":"oops"}`, "unreadable stream frame…"},
 		{"null error", `{"error":null,"choices":[{"delta":{"content":"ok"}}]}`, ""},
-		{"error is not an object", `{"error":"boom"}`, ""},
-		{"error message is not a string", `{"error":{"message":7}}`, ""},
 	}
 	for _, tc := range cases {
 		text, err := collectSSE(content + "data: " + tc.frame + "\n\n" + done)
@@ -253,12 +267,48 @@ func TestParseSSEFrameOutcomes(t *testing.T) {
 			}
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-			t.Errorf("%s: error = %v, want %q", tc.name, err, tc.wantErr)
+		if err == nil {
+			t.Errorf("%s: the stream completed, so a failed reply would read as a whole one", tc.name)
+			continue
+		}
+		if prefix, isPrefix := strings.CutSuffix(tc.wantErr, "…"); isPrefix {
+			if !strings.HasPrefix(err.Error(), prefix) {
+				t.Errorf("%s: error = %q, want it to start %q", tc.name, err, prefix)
+			}
+		} else if err.Error() != tc.wantErr {
+			t.Errorf("%s: error = %q, want %q", tc.name, err, tc.wantErr)
 		}
 		if text != "ok" {
-			t.Errorf("%s: content before the bad frame = %q, want it delivered", tc.name, text)
+			t.Errorf("%s: content = %q, want only what came before the bad frame", tc.name, text)
 		}
+	}
+}
+
+// An error with no message to quote is shown as sent, but the server does not
+// get to choose how much of the terminal that takes.
+func TestStreamFailureClipsWhatItCannotRead(t *testing.T) {
+	for _, pad := range []string{strings.Repeat("x", 500), strings.Repeat("é", 500), "x" + strings.Repeat("🦙", 200)} {
+		err := streamFailure(json.RawMessage(`{"detail":"` + pad + `"}`))
+		if err == nil {
+			t.Fatal("an error object was not treated as a failure")
+		}
+		msg := err.Error()
+		if len(msg) > 200 {
+			t.Errorf("message is %d bytes, want it clipped: %q", len(msg), msg)
+		}
+		if !utf8.ValidString(msg) || !strings.HasSuffix(msg, "…") {
+			t.Errorf("message was not cut cleanly: %q", msg)
+		}
+		if !strings.HasPrefix(msg, `server reported an error: {"detail":"`) {
+			t.Errorf("message = %q, want the start of what was sent", msg)
+		}
+	}
+
+	if err := streamFailure(nil); err != nil {
+		t.Errorf("no error member: %v", err)
+	}
+	if err := streamFailure(json.RawMessage(" null ")); err != nil {
+		t.Errorf("a null error member: %v", err)
 	}
 }
 
