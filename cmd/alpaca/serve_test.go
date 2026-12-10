@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -180,3 +182,34 @@ func TestValidatePublicAgreesWithTheConnectString(t *testing.T) {
 		}
 	}
 }
+
+// With --port 0 the system picks the port, so what gets advertised has to come
+// from the listener. The flag's value would announce port 0 everywhere.
+func TestListenerPortIsTheOneActuallyBound(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	got := listenerPort(ln, 0)
+	if got == 0 {
+		t.Fatal("listenerPort returned the requested 0 instead of the port the system chose")
+	}
+	_, want, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("split %s: %v", ln.Addr(), err)
+	}
+	if strconv.Itoa(got) != want {
+		t.Errorf("listenerPort = %d, want %s", got, want)
+	}
+
+	// A listener with no TCP port to read falls back to what was asked for.
+	if got := listenerPort(notTCP{ln}, 8080); got != 8080 {
+		t.Errorf("listenerPort on a non-TCP listener = %d, want the requested 8080", got)
+	}
+}
+
+type notTCP struct{ net.Listener }
+
+func (notTCP) Addr() net.Addr { return &net.UnixAddr{Name: "alpaca.sock", Net: "unix"} }

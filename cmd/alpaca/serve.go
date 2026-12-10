@@ -39,7 +39,7 @@ func runServe(args []string) error {
 		fmt.Fprint(os.Stderr, strings.TrimLeft(`
 alpaca serve — expose the local ollama daemon as a networked API
 
-  --port N          port to listen on (default 8080)
+  --port N          port to listen on (default 8080; 0 picks a free one)
   --bind ADDR       address to bind (default: all interfaces, IPv4 and IPv6)
   --ollama URL      ollama daemon address (default http://127.0.0.1:11434)
   --name NAME       friendly name shown to clients (default: this hostname)
@@ -203,6 +203,10 @@ alpaca serve — expose the local ollama daemon as a networked API
 		}
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
+	// Everything from here on advertises the port actually held. With --port 0
+	// the system picks one, and the flag's value would announce port 0 in the
+	// LAN hints, the mDNS record, the port forward, and the banner.
+	boundPort := listenerPort(listener, *port)
 
 	sniffer := netx.Sniff(listener)
 	defer sniffer.Close()
@@ -237,7 +241,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	// --- reachability -----------------------------------------------------
 
-	portStr := strconv.Itoa(*port)
+	portStr := strconv.Itoa(boundPort)
 	// Only addresses on networks alpaca can treat as private become plain-HTTP
 	// hints. Globally routable ones are held back for the TLS route below.
 	trustedEndpoints := netx.TrustedHostPorts(portStr)
@@ -245,7 +249,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	var advertisement *discovery.Advertisement
 	if !*noMDNS {
-		advertisement, err = discovery.Advertise(identity.ID, identity.Name, *port, tlsIdentity.Fingerprint)
+		advertisement, err = discovery.Advertise(identity.ID, identity.Name, boundPort, tlsIdentity.Fingerprint)
 		if err != nil {
 			log.Warn("could not announce on the local network", "error", err)
 		}
@@ -263,7 +267,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	if public == "" && !*noPortmap {
 		mapCtx, cancelMap := context.WithTimeout(ctx, 12*time.Second)
-		mapping, mapErr = portmap.Map(mapCtx, *port)
+		mapping, mapErr = portmap.Map(mapCtx, boundPort)
 		cancelMap()
 		if mapping != nil {
 			if mapping.Reachable() {
@@ -315,7 +319,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	printBanner(bannerInfo{
 		identity:      identity,
 		fresh:         fresh,
-		port:          *port,
+		port:          boundPort,
 		models:        len(models),
 		firstModel:    firstModelName(models),
 		daemonVersion: daemonVersion,
@@ -353,6 +357,16 @@ alpaca serve — expose the local ollama daemon as a networked API
 		}
 	}
 	return nil
+}
+
+// listenerPort reports the TCP port a listener holds, which is not the one
+// asked for when that was 0. The requested port is the fallback for a listener
+// that is not TCP.
+func listenerPort(ln net.Listener, requested int) int {
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok && addr.Port != 0 {
+		return addr.Port
+	}
+	return requested
 }
 
 // validatePublic checks --public before anything has been started.
