@@ -249,16 +249,14 @@ func usageFrom(s ollama.Stats) *usage {
 	}
 }
 
-// finishReason maps Ollama's done_reason onto OpenAI's vocabulary.
+// finishReason maps Ollama's done_reason onto OpenAI's vocabulary. The two
+// already agree on the words they share ("stop", "length"), so only a missing
+// reason needs a value.
 func finishReason(reason string) string {
-	switch reason {
-	case "length":
-		return "length"
-	case "", "stop":
+	if reason == "" {
 		return "stop"
-	default:
-		return reason
 	}
+	return reason
 }
 
 func newCompletionID() string {
