@@ -115,6 +115,108 @@ func TestSplitFencesHonoursTheFenceThatWasOpened(t *testing.T) {
 	}
 }
 
+// A fence indented under a list item gives up that indentation on every line
+// of its content — up to as much as the fence had, spaces only — so the code
+// keeps its own shape and loses the list's.
+func TestSplitFencesStripsTheFenceIndentFromTheBody(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			"three spaces, in a numbered list",
+			"1. Run:\n   ```sh\n   ls -la\n     | sort\n   ```\n2. Done.",
+			[]string{"prose:1. Run:", "code:sh:ls -la\n  | sort", "prose:2. Done."},
+		},
+		{
+			"four spaces, relative indentation kept",
+			"- Define it:\n    ```py\n    def f():\n        return 1\n\n    f()\n    ```",
+			[]string{"prose:- Define it:", "code:py:def f():\n    return 1\n\nf()"},
+		},
+		{
+			"lines indented less than the fence lose only what they have",
+			"   ```\n x\ny\n     z\n   ```",
+			[]string{"code::x\ny\n  z"},
+		},
+		{
+			"tabs are not the fence's indentation",
+			"  ```make\n  all:\n\tgo build\n  \tgo test\n  ```",
+			[]string{"code:make:all:\n\tgo build\n\tgo test"},
+		},
+		{
+			"a nested fence is dedented with the rest",
+			"  ````md\n  ```go\n  x := 1\n  ```\n  ````",
+			[]string{"code:md:```go\nx := 1\n```"},
+		},
+		{
+			"mid-stream",
+			"1. Like so:\n   ```go\n   x := 1\n   if x > 0 {",
+			[]string{"prose:1. Like so:", "code:go:x := 1\nif x > 0 {"},
+		},
+		{
+			"an unindented fence leaves its body alone",
+			"```yaml\n  key:\n    - value\n```",
+			[]string{"code:yaml:  key:\n    - value"},
+		},
+		{
+			"each block by its own fence",
+			"  ```\n  a\n  ```\n```\n  b\n```",
+			[]string{"code::a", "code::  b"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := describe(splitFences(c.text))
+			if strings.Join(got, " | ") != strings.Join(c.want, " | ") {
+				t.Errorf("segments:\n got %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+// What that is for: copying a block out of a list item gives the code, not
+// the code pushed over by the list.
+func TestCopiedBlockFromAListItemIsNotIndented(t *testing.T) {
+	var held string
+	fakeClipboard(t,
+		func(text string) error { held = text; return nil },
+		func() (string, error) { return held, nil },
+	)
+
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleAssistant,
+		Content: "1. Create the file:\n\n    ```go\n    func main() {\n        run()\n    }\n    ```\n\n2. Build it."})
+	m.rebuildCache()
+	m.refreshViewport(true)
+
+	m.copyLastCodeBlock()
+
+	if want := "func main() {\n    run()\n}"; held != want {
+		t.Errorf("copied %q, want %q", held, want)
+	}
+	pane := stripANSI(strings.Join(m.paneLines, "\n"))
+	if !strings.Contains(pane, "func main() {") {
+		t.Fatalf("code missing from the render:\n%s", pane)
+	}
+	// The body's left edge is where an unindented block's would be.
+	flat := readyModel(t)
+	flat.sess.Append(client.Message{Role: client.RoleAssistant, Content: "```go\nfunc main() {\n    run()\n}\n```"})
+	flat.rebuildCache()
+	flat.refreshViewport(true)
+	column := func(m *Model) int {
+		for _, line := range m.paneLines {
+			if plain := ansi.Strip(line); strings.Contains(plain, "func main() {") {
+				return strings.Index(plain, "func main() {")
+			}
+		}
+		return -1
+	}
+	if got, want := column(m), column(flat); got != want {
+		t.Errorf("block from the list item starts at column %d, an unindented one at %d", got, want)
+	}
+}
+
 // The body goes back inside a fence for the renderer, and that fence must be
 // one the body cannot close.
 func TestWrapInFenceOutgrowsTheBody(t *testing.T) {

@@ -61,13 +61,18 @@ func fenceRun(line string) (char byte, count int, rest string) {
 // wraps it in four backticks, and the three-backtick line inside flipped the
 // rest of the block to prose, shifted the numbering every block after it is
 // copied by, and cut the copied text short.
+//
+// The same rule gives a block its left edge: a fence indented some number of
+// spaces — which is how a block sits inside a list item — has up to that many
+// leading spaces taken off each line of its content. Kept, the indent
+// rendered the block shifted and travelled with every line that was copied.
 func splitFences(text string) []mdSegment {
 	var segs []mdSegment
 	var buf []string
 	inCode := false
 	lang := ""
 	var openChar byte
-	openLen := 0
+	openLen, openIndent := 0, 0
 
 	flush := func() {
 		body := strings.Join(buf, "\n")
@@ -82,16 +87,17 @@ func splitFences(text string) []mdSegment {
 	for _, line := range strings.Split(text, "\n") {
 		char, count, rest := fenceRun(line)
 		switch {
-		case count == 0:
-			buf = append(buf, line)
-
 		case inCode:
-			if char != openChar || count < openLen || strings.TrimSpace(rest) != "" {
-				buf = append(buf, line) // some other fence: part of the code
+			if count == 0 || char != openChar || count < openLen || strings.TrimSpace(rest) != "" {
+				// Code — any other fence included.
+				buf = append(buf, dedent(line, openIndent))
 				continue
 			}
 			flush()
 			inCode = false
+
+		case count == 0:
+			buf = append(buf, line)
 
 		// A backtick fence cannot have a backtick in its info string; a line
 		// like that is inline code that happens to start the line.
@@ -101,6 +107,7 @@ func splitFences(text string) []mdSegment {
 		default:
 			flush()
 			inCode, openChar, openLen = true, char, count
+			openIndent = len(line) - len(strings.TrimLeft(line, " "))
 			// The info string may carry more than the language; the first
 			// field is the part chroma understands.
 			lang = ""
@@ -111,6 +118,17 @@ func splitFences(text string) []mdSegment {
 	}
 	flush()
 	return segs
+}
+
+// dedent removes up to n leading spaces from a line: never more than are
+// there, and spaces only, so a line indented less than its fence — or with a
+// tab — keeps everything that is not the fence's own indentation.
+func dedent(line string, n int) string {
+	i := 0
+	for i < n && i < len(line) && line[i] == ' ' {
+		i++
+	}
+	return line[i:]
 }
 
 // wrapInFence puts a code block's body back inside a backtick fence for the
