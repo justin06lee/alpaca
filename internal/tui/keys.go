@@ -132,19 +132,19 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.copyLastCodeBlock()
 
 	case tea.KeyPgUp:
-		m.viewport.ViewUp()
+		m.viewport.PageUp()
 		return m, nil
 
 	case tea.KeyPgDown:
-		m.viewport.ViewDown()
+		m.viewport.PageDown()
 		return m, nil
 
 	case tea.KeyCtrlU:
-		m.viewport.HalfViewUp()
+		m.viewport.HalfPageUp()
 		return m, nil
 
 	case tea.KeyCtrlD:
-		m.viewport.HalfViewDown()
+		m.viewport.HalfPageDown()
 		return m, nil
 	}
 
@@ -242,9 +242,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		case m.mode != pickerNone:
 			m.pick.move(1)
 		case up:
-			m.viewport.LineUp(wheelStep)
+			m.viewport.ScrollUp(wheelStep)
 		default:
-			m.viewport.LineDown(wheelStep)
+			m.viewport.ScrollDown(wheelStep)
 		}
 		return nil
 
