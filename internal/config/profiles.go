@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -192,9 +193,9 @@ func (p *Profiles) ByID(id string) (*Profile, bool) {
 // empty. It reports a helpful error listing what is available.
 func (p *Profiles) Get(name string) (*Profile, error) {
 	if len(p.Entries) == 0 {
-		return nil, fmt.Errorf("no servers linked yet\n" +
+		return nil, errors.New("no servers linked yet\n" +
 			"  On this machine: `alpaca chat --local` (ollama must be running).\n" +
-			"  From another machine: `alpaca serve`, then `alpaca link` the connect string.")
+			"  From another machine: `alpaca serve`, then `alpaca link` the connect string")
 	}
 	if name == "" {
 		name = p.Default
