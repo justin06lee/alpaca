@@ -25,6 +25,7 @@ alpaca link — save a server so this machine can reach it
   alpaca link                  read the string from stdin
 
   --name NAME    store it under this name instead of the server's own
+                 (a server that is already linked keeps the name it has)
   --no-verify    skip the connection test
 
 `, "\n"))
@@ -95,6 +96,9 @@ alpaca link — save a server so this machine can reach it
 		verb = "updated"
 	}
 	fmt.Printf("%s %q\n", verb, profile.Name)
+	if note := keptNameNote(existing, *name, profile.Name); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 
 	if *noVerify {
 		fmt.Println("run `alpaca chat` to start")
@@ -132,6 +136,21 @@ alpaca link — save a server so this machine can reach it
 
 	fmt.Println("\nrun `alpaca chat` to start")
 	return nil
+}
+
+// keptNameNote says so when --name was given for a server that is already
+// linked, or returns "" when there is nothing to say.
+//
+// Re-linking refreshes the key and addresses and leaves the name alone:
+// renaming would mean moving the profile's key in the map and the default
+// that may point at it. Dropping the flag without a word, though, looks like
+// it worked until the next command cannot find the name.
+func keptNameNote(existing bool, requested, current string) string {
+	if !existing || requested == "" || requested == current {
+		return ""
+	}
+	return fmt.Sprintf("note: this server is already linked as %q, so --name %q was not applied",
+		current, requested)
 }
 
 // rejectReservedID refuses a connect string claiming the local daemon's id.

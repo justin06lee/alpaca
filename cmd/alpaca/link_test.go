@@ -60,3 +60,49 @@ func TestLinkRefusesTheReservedLocalID(t *testing.T) {
 		t.Errorf("an ordinary server id was refused: %v", err)
 	}
 }
+
+// Re-linking updates the server in place and keeps its name, so --name has
+// nothing to apply to. It used to be dropped without a word.
+func TestRelinkKeepsTheNameAndSaysSo(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	bundle := connect.Bundle{ID: "abc123abc123", Name: "workshop", Key: "alp_first",
+		LAN: []string{"192.168.1.20:8080"}}
+	if err := runLink([]string{"--no-verify", connectString(t, bundle)}); err != nil {
+		t.Fatalf("first link: %v", err)
+	}
+
+	bundle.Key = "alp_second"
+	if err := runLink([]string{"--no-verify", "--name", "shed", connectString(t, bundle)}); err != nil {
+		t.Fatalf("re-link: %v", err)
+	}
+
+	profiles, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, renamed := profiles.Entries["shed"]; renamed || len(profiles.Entries) != 1 {
+		t.Fatalf("re-linking with --name changed the entries: %v", profiles.Names())
+	}
+	if got := profiles.Entries["workshop"]; got == nil || got.APIKey != "alp_second" {
+		t.Errorf("workshop = %+v, want it updated in place with the new key", got)
+	}
+
+	note := keptNameNote(true, "shed", "workshop")
+	for _, want := range []string{"workshop", "shed", "--name"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note = %q, missing %q", note, want)
+		}
+	}
+	// Nothing to say when the flag was not given, asked for the name the
+	// server already has, or the server is new and the name was applied.
+	for _, quiet := range []string{
+		keptNameNote(true, "", "workshop"),
+		keptNameNote(true, "workshop", "workshop"),
+		keptNameNote(false, "shed", "shed"),
+	} {
+		if quiet != "" {
+			t.Errorf("unexpected note %q", quiet)
+		}
+	}
+}
