@@ -448,7 +448,7 @@ func (m *Model) graphJump() tea.Cmd {
 			break
 		}
 	}
-	return tea.Batch(m.persist(), m.setStatus(fmt.Sprintf("message %d of %d", idx+1, len(m.sess.Messages)), false))
+	return m.statusAfterSave(m.persist(), fmt.Sprintf("message %d of %d", idx+1, len(m.sess.Messages)))
 }
 
 // handleGraphMouse scrolls the tree with the wheel and jumps on click.

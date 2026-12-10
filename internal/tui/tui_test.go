@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -616,6 +618,87 @@ func TestModelListStaysQuietWhenThereIsNothingToFlag(t *testing.T) {
 	m.Update(modelsMsg{})
 	if !strings.Contains(m.status, "no models installed") {
 		t.Errorf("status = %q, want the empty-server message", m.status)
+	}
+}
+
+// breakStore makes every save fail from here on, by putting a plain file where
+// the session directory should be. Unlike a read-only directory, that fails
+// the same way for root and on every platform.
+func breakStore(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("ALPACA_HOME"), "sessions")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A save that fails says so on the status bar — and stays there. The actions
+// that save used to set their own routine status straight after, replacing
+// the error before it was ever drawn: the chat was not being saved, and the
+// screen said "new chat".
+func TestFailedSaveIsNotOverwrittenByARoutineStatus(t *testing.T) {
+	results := []client.SearchResult{{Title: "Alpacas", URL: "https://example.com/alpacas"}}
+
+	actions := map[string]func(m *Model) tea.Cmd{
+		"/system":         func(m *Model) tea.Cmd { return m.runSlash("/system be brief") },
+		"/system (clear)": func(m *Model) tea.Cmd { return m.runSlash("/system") },
+		"/model":          func(m *Model) tea.Cmd { return m.runSlash("/model qwen") },
+		"model picker": func(m *Model) tea.Cmd {
+			m.pick = newPicker(pickerModel, "Choose a model", []pickerItem{{id: "qwen2.5:7b", title: "qwen2.5:7b"}})
+			m.mode = pickerModel
+			return m.choosePicked()
+		},
+		"new chat": func(m *Model) tea.Cmd { return m.newSession() },
+		"search results": func(m *Model) tea.Cmd {
+			_, cmd := m.Update(searchDoneMsg{session: m.sess.ID, query: "alpacas", results: results})
+			return cmd
+		},
+		"branch switch": func(m *Model) tea.Cmd { return m.switchVariant(0, 1) },
+		"graph jump": func(m *Model) tea.Cmd {
+			m.openGraph()
+			m.graphCur = 0
+			return m.graphJump()
+		},
+	}
+	for name, act := range actions {
+		t.Run(name, func(t *testing.T) {
+			m := readyModel(t)
+			m.models = []client.Model{{ID: "llama3.2:latest"}, {ID: "qwen2.5:7b"}}
+			m.sess.Append(client.Message{Role: client.RoleUser, Content: "first"})
+			m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "reply"})
+			m.sess.Rebase(0)
+			m.sess.Append(client.Message{Role: client.RoleUser, Content: "first, edited"})
+			m.rebuildCache()
+			breakStore(t)
+
+			cmd := act(m)
+
+			if !m.statusErr || !strings.Contains(m.status, "could not save session") {
+				t.Errorf("status = %q (err=%v), want the failed save left showing", m.status, m.statusErr)
+			}
+			if cmd == nil {
+				t.Error("no command returned: the error would never expire from the status bar")
+			}
+		})
+	}
+}
+
+// With the store healthy the same helper is invisible: the routine status
+// shows, exactly as worded before.
+func TestRoutineStatusShowsWhenTheSaveSucceeds(t *testing.T) {
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+
+	m.runSlash("/system be brief")
+	if m.statusErr || m.status != "system prompt set (8 chars)" {
+		t.Errorf("status = %q (err=%v), want the routine confirmation", m.status, m.statusErr)
+	}
+	m.newSession()
+	if m.statusErr || m.status != "new chat" {
+		t.Errorf("status = %q (err=%v), want %q", m.status, m.statusErr, "new chat")
 	}
 }
 

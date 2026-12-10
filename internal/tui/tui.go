@@ -526,6 +526,18 @@ func (m *Model) persist() tea.Cmd {
 	return nil
 }
 
+// statusAfterSave reports the routine outcome of an action that also saved the
+// session — unless the save failed. persist has by then put the failure on the
+// status bar, and a cheerful "new chat" or "model: …" set straight after
+// replaced it before it was ever painted: history was being lost with nothing
+// on screen to say so, which is the one thing persist exists to prevent.
+func (m *Model) statusAfterSave(saveCmd tea.Cmd, text string) tea.Cmd {
+	if saveCmd != nil {
+		return saveCmd
+	}
+	return m.setStatus(text, false)
+}
+
 // rememberSystem records the system prompt on the profile, so the next chat
 // with this server starts with it — and so clearing it sticks. The profile
 // has always had the field and new sessions have always been seeded from it;

@@ -93,7 +93,7 @@ func (m *Model) newSession() tea.Cmd {
 	m.lastElapsed = 0
 	m.refreshViewport(true)
 
-	return tea.Batch(settleCmd, saveCmd, m.setStatus("new chat", false))
+	return tea.Batch(settleCmd, m.statusAfterSave(saveCmd, "new chat"))
 }
 
 func (m *Model) openModelPicker() tea.Cmd {
@@ -172,7 +172,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		// has to be re-rendered.
 		m.rebuildCache()
 		m.refreshViewport(true)
-		return tea.Batch(m.persist(), m.setStatus("model: "+item.id, false))
+		return m.statusAfterSave(m.persist(), "model: "+item.id)
 
 	case pickerGraphModel:
 		return m.setGraphModel(item.id)
@@ -199,7 +199,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		m.rebuildCache()
 		m.refreshViewport(true)
 		m.viewport.GotoBottom()
-		return tea.Batch(settleCmd, saveCmd, m.setStatus("opened: "+item.title, false))
+		return tea.Batch(settleCmd, m.statusAfterSave(saveCmd, "opened: "+item.title))
 	}
 	return nil
 }
@@ -287,8 +287,8 @@ func (m *Model) applySearch(msg searchDoneMsg) tea.Cmd {
 	m.sess.Append(client.Message{Role: client.RoleSystem, Content: b.String()})
 	m.cacheLast()
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(),
-		m.setStatus(fmt.Sprintf("%d results added to the conversation", len(msg.results)), false))
+	return m.statusAfterSave(m.persist(),
+		fmt.Sprintf("%d results added to the conversation", len(msg.results)))
 }
 
 func (m *Model) copyLastReply() tea.Cmd {

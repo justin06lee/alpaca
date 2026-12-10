@@ -116,7 +116,7 @@ func (m *Model) setModelByName(want string) tea.Cmd {
 	m.rememberModel()
 	m.rebuildCache()
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(), m.setStatus("model: "+chosen, false))
+	return m.statusAfterSave(m.persist(), "model: "+chosen)
 }
 
 // setSystem changes the system prompt; an empty argument clears it. Either
@@ -127,9 +127,9 @@ func (m *Model) setSystem(text string) tea.Cmd {
 	m.refreshViewport(true)
 
 	if text == "" {
-		return tea.Batch(m.persist(), m.setStatus("system prompt cleared", false))
+		return m.statusAfterSave(m.persist(), "system prompt cleared")
 	}
-	return tea.Batch(m.persist(), m.setStatus(fmt.Sprintf("system prompt set (%d chars)", utf8.RuneCountInString(text)), false))
+	return m.statusAfterSave(m.persist(), fmt.Sprintf("system prompt set (%d chars)", utf8.RuneCountInString(text)))
 }
 
 // clearMessages empties the current chat but keeps the model and system prompt.
