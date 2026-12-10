@@ -234,6 +234,10 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 	// daemon batching frames should not blow up the scanner.
 	scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
+	// Reasoning the daemon left inline is taken out here, at the source, so
+	// that Content means the same thing for every model: the answer.
+	var think thinkFilter
+
 	for scan.Scan() {
 		line := bytes.TrimSpace(scan.Bytes())
 		if len(line) == 0 {
@@ -246,7 +250,20 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 		if frame.Error != "" {
 			return fmt.Errorf("ollama: %s", frame.Error)
 		}
-		if err := onChunk(frame.chunk()); err != nil {
+		chunk := frame.chunk()
+		chunk.Content = think.feed(chunk.Content)
+		if frame.Done {
+			// Text held back in case it was the start of a tag is the answer
+			// after all. It goes out ahead of the final frame rather than on
+			// it: that frame is read for its counters, not its content.
+			if rest := chunk.Content + think.flush(); rest != "" {
+				if err := onChunk(Chunk{Content: rest}); err != nil {
+					return err
+				}
+				chunk.Content = ""
+			}
+		}
+		if err := onChunk(chunk); err != nil {
 			return err
 		}
 		if frame.Done {
