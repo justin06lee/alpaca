@@ -261,3 +261,27 @@ func TestParseSSEFrameOutcomes(t *testing.T) {
 		}
 	}
 }
+
+// SSE makes the space after "data:" optional, and not every OpenAI-compatible
+// server or proxy in front of one sends it. Requiring it dropped every frame,
+// terminator included, so a complete reply was reported as a dropped connection.
+func TestParseSSEAcceptsDataWithoutASpace(t *testing.T) {
+	stream := `data:{"choices":[{"delta":{"content":"Hel"}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{"content":"lo"}}]}` + "\n\n" +
+		": a comment, which is still ignored\n\n" +
+		"event: ping\n\n" +
+		"data:[DONE]\n\n"
+
+	text, err := collectSSE(stream)
+	if err != nil {
+		t.Fatalf("parseSSE: %v", err)
+	}
+	if text != "Hello" {
+		t.Errorf("content = %q, want %q", text, "Hello")
+	}
+
+	_, err = collectSSE(`data:{"error":{"message":"boom"}}` + "\n\ndata:[DONE]\n\n")
+	if err == nil || !strings.Contains(err.Error(), "server: boom") {
+		t.Errorf("error = %v, want the error frame surfaced without the space too", err)
+	}
+}

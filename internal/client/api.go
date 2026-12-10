@@ -118,10 +118,13 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 		if len(line) == 0 {
 			continue // blank line separates events
 		}
-		payload, found := bytes.CutPrefix(line, []byte("data: "))
+		payload, found := bytes.CutPrefix(line, []byte("data:"))
 		if !found {
 			continue // comments and other SSE fields are not used here
 		}
+		// The space after the colon is optional in SSE. The gateway sends it;
+		// other OpenAI-compatible servers and some proxies do not.
+		payload = bytes.TrimPrefix(payload, []byte(" "))
 		if string(payload) == "[DONE]" {
 			sawTerminator = true
 			break
