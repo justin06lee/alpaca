@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/justin06lee/alpaca/internal/atomicfile"
 )
@@ -48,9 +49,11 @@ func Fingerprint(der []byte) string {
 // Fingerprint produces: lowercase hex, no separators. `openssl x509
 // -fingerprint` prints uppercase pairs joined by colons, and a user pasting
 // that form should get a working pin, not a mismatch that reads like an attack.
+// The same goes for any whitespace a paste picks up — a tab, or the line break
+// a wrapped terminal or a copied block leaves in the middle.
 func NormalizeFingerprint(fp string) string {
 	fp = strings.Map(func(r rune) rune {
-		if r == ':' || r == ' ' {
+		if r == ':' || unicode.IsSpace(r) {
 			return -1
 		}
 		return r
