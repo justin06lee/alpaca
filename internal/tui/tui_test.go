@@ -541,6 +541,76 @@ func TestComposerRendersAtTheRequestedWidth(t *testing.T) {
 	}
 }
 
+// dockedChat is a chat with history at the given size: the docked layout,
+// composer at full width, nothing sliding.
+func dockedChat(t *testing.T, width, height int) *Model {
+	t.Helper()
+	m := newTestModel(t)
+	m.splashDone = true
+	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hello there"})
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "general kenobi"})
+	m.rebuildCache()
+	m.refreshViewport(true)
+	return m
+}
+
+// Drawing a composer resizes the textarea to fit it. The docked view used to
+// render the welcome screen's narrow composer after its own, on every frame,
+// purely to learn a row it only needs mid-slide — so each frame ended with
+// the textarea wrapped for a box that was not on screen, and the keys pressed
+// between frames moved through wraps the user could not see.
+func TestChatViewLeavesTheTextareaAtItsOnScreenWidth(t *testing.T) {
+	m := dockedChat(t, 200, 50)
+
+	m.renderComposer(m.composerWidth(0))
+	narrow := m.input.Width()
+	m.renderComposer(m.composerWidth(1))
+	docked := m.input.Width()
+	if narrow >= docked {
+		t.Fatalf("test needs a terminal wide enough to tell the two apart: %d vs %d", narrow, docked)
+	}
+
+	m.View()
+	if got := m.input.Width(); got != docked {
+		t.Errorf("textarea is %d columns after a frame, want the docked composer's %d (welcome width is %d)",
+			got, docked, narrow)
+	}
+
+	// What that breaks: a line that fits the box on screen but not the narrow
+	// one counted as two rows, so ↑ from it moved within a phantom wrap
+	// instead of climbing onto the attachment chips.
+	m.attachments = []attachment{{kind: attachText, content: "pasted", lines: 5}}
+	m.input.SetValue(strings.Repeat("x", narrow+10))
+	m.View()
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.attachFocus != 0 {
+		t.Errorf("↑ from a one-row message did not reach the chips (attachFocus = %d)", m.attachFocus)
+	}
+}
+
+// On a short terminal the dock sits above the row the welcome screen used.
+// The docked position used to come out of the slide's interpolation even at
+// rest, which rounds an upward journey one row short — pushing the composer
+// down a row and the status bar, errors and all, off the screen.
+func TestDockedComposerLeavesRoomForTheStatusBar(t *testing.T) {
+	for _, size := range [][2]int{{60, 16}, {80, 24}, {200, 50}} {
+		m := dockedChat(t, size[0], size[1])
+		rows := strings.Split(ansi.Strip(m.View()), "\n")
+
+		if len(rows) != size[1] {
+			t.Errorf("%dx%d: frame has %d rows", size[0], size[1], len(rows))
+			continue
+		}
+		if last := rows[len(rows)-1]; !strings.Contains(last, "2 messages") {
+			t.Errorf("%dx%d: last row is %q, want the status bar", size[0], size[1], last)
+		}
+		if above := rows[len(rows)-2]; !strings.Contains(above, "╰") {
+			t.Errorf("%dx%d: row above the status bar is %q, want the composer's bottom edge", size[0], size[1], above)
+		}
+	}
+}
+
 // Sprite rows are all rendered at the art's full width so that per-line
 // centring cannot shear the image.
 func TestSpriteRowsAreFullWidth(t *testing.T) {
