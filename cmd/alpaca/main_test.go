@@ -251,6 +251,28 @@ func TestHelpSucceedsAndBadFlagsAreReportedOnce(t *testing.T) {
 		}
 	}
 
+	// Its mistakes are usage errors too: reported once with the usage, exit 2.
+	for _, args := range [][]string{{"profiles", "frobnicate"}, {"profiles", "remove"}} {
+		code, stdout, stderr := runAlpaca(t, bin, args...)
+		if code != 2 {
+			t.Errorf("alpaca %v exited %d, want 2", args, code)
+		}
+		if strings.Count(stderr, "alpaca: ") != 1 || !strings.Contains(stderr, "alpaca profiles remove NAME") {
+			t.Errorf("alpaca %v was not reported once with the usage on stderr:\n%s", args, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("alpaca %v wrote to stdout:\n%s", args, stdout)
+		}
+	}
+	// A profile that does not exist is a failure, not a misuse.
+	code, stdout, stderr := runAlpaca(t, bin, "profiles", "remove", "nowhere")
+	if code != 1 || !strings.Contains(stderr, `alpaca: no profile named "nowhere"`) || strings.Contains(stderr, "alpaca profiles remove NAME") {
+		t.Errorf("removing a missing profile: exit %d, want 1 and the plain error:\n%s", code, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("removing a missing profile wrote to stdout:\n%s", stdout)
+	}
+
 	// The top level follows the same rule.
 	for _, arg := range []string{"help", "--help", "-h"} {
 		code, stdout, stderr := runAlpaca(t, bin, arg)
@@ -265,7 +287,7 @@ func TestHelpSucceedsAndBadFlagsAreReportedOnce(t *testing.T) {
 		}
 	}
 
-	code, stdout, stderr := runAlpaca(t, bin, "frobnicate")
+	code, stdout, stderr = runAlpaca(t, bin, "frobnicate")
 	if code != 2 {
 		t.Errorf("an unknown command exited %d, want 2", code)
 	}

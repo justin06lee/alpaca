@@ -360,7 +360,7 @@ func runProfiles(args []string) error {
 
 	case "remove", "rm":
 		if len(args) < 2 {
-			return errors.New("usage: alpaca profiles remove <name>")
+			return profilesMistake(os.Stderr, "profiles "+args[0]+" needs the name of the profile to remove")
 		}
 		if _, err := config.UpdateProfiles(func(p *config.Profiles) error {
 			if !p.Remove(args[1]) {
@@ -395,8 +395,20 @@ func runProfiles(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown subcommand %q (try list, remove, default)", args[0])
+		return profilesMistake(os.Stderr, fmt.Sprintf("unknown subcommand %q", args[0]))
 	}
+}
+
+// profilesMistake reports a misuse of `alpaca profiles` the way a bad flag is
+// reported everywhere else: what was wrong and then the usage, on w, with an
+// error that main turns into exit 2 without printing it a second time.
+//
+// It is for the command line being wrong. A name that is well-formed but
+// matches no profile is an ordinary failure and does not come through here.
+func profilesMistake(w io.Writer, message string) error {
+	fmt.Fprintf(w, "alpaca: %s\n\n", message)
+	profilesUsage(w)
+	return fmt.Errorf("%w: %s", errUsage, message)
 }
 
 func profilesUsage(w io.Writer) {

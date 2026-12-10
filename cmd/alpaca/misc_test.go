@@ -36,6 +36,45 @@ func TestProfilesHelpIsNotAnUnknownSubcommand(t *testing.T) {
 	}
 }
 
+// Getting the command line wrong is a usage error like a bad flag is: exit 2,
+// reported once together with the usage. A well-formed command that names a
+// profile which does not exist is an ordinary failure and stays exit 1.
+func TestProfilesMistakesAreUsageErrors(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	for _, args := range [][]string{{"frobnicate"}, {"remove"}, {"rm"}} {
+		err := runProfiles(args)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("profiles %v: err = %v, want a usage error", args, err)
+		}
+		if code, report := exitStatus(err); code != 2 || report {
+			t.Errorf("profiles %v: exit %d, printed again by main = %v; want 2 and false", args, code, report)
+		}
+	}
+
+	for _, args := range [][]string{{"remove", "nowhere"}, {"default", "nowhere"}} {
+		err := runProfiles(args)
+		if err == nil || !strings.Contains(err.Error(), `no profile named "nowhere"`) {
+			t.Errorf("profiles %v: err = %v, want it to name the missing profile", args, err)
+		}
+		if code, report := exitStatus(err); code != 1 || !report {
+			t.Errorf("profiles %v: exit %d, printed by main = %v; want 1 and true", args, code, report)
+		}
+	}
+
+	var out bytes.Buffer
+	err := profilesMistake(&out, `unknown subcommand "frobnicate"`)
+	if !errors.Is(err, errUsage) || !strings.Contains(err.Error(), "frobnicate") {
+		t.Errorf("profilesMistake error = %v, want a usage error naming the mistake", err)
+	}
+	if !strings.HasPrefix(out.String(), "alpaca: unknown subcommand \"frobnicate\"\n\nalpaca profiles — ") {
+		t.Errorf("profilesMistake printed %q, want the mistake and then the usage", out.String())
+	}
+	if n := strings.Count(out.String(), "frobnicate"); n != 1 {
+		t.Errorf("the mistake was printed %d times, want once:\n%s", n, out.String())
+	}
+}
+
 // The subcommands each load what they need; none of them depends on a load
 // done up front on their behalf.
 func TestProfilesSubcommands(t *testing.T) {
