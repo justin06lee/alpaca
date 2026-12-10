@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"math/rand"
 	"strings"
 	"time"
@@ -107,8 +108,13 @@ func easeOutCubic(t float64) float64 {
 	return 1 - inv*inv*inv
 }
 
+// lerpInt is the whole-number point t of the way from one value to another,
+// rounded to nearest. Floor rather than a bare conversion: int() truncates
+// toward zero, which rounds a journey toward smaller values short by one — so
+// a composer travelling up to its dock, as it does on a short terminal, spent
+// the end of the slide a row low, on top of the status bar.
 func lerpInt(from, to int, t float64) int {
-	return from + int(float64(to-from)*t+0.5)
+	return from + int(math.Floor(float64(to-from)*t+0.5))
 }
 
 // slide is how far the composer has travelled: 0 in the middle of an empty

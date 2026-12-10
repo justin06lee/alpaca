@@ -611,6 +611,31 @@ func TestDockedComposerLeavesRoomForTheStatusBar(t *testing.T) {
 	}
 }
 
+// The slide must arrive exactly at its destination whichever way it travels.
+// Truncation toward zero stopped an upward journey one row short.
+func TestLerpIntArrivesInBothDirections(t *testing.T) {
+	cases := []struct {
+		from, to int
+		t        float64
+		want     int
+	}{
+		{10, 20, 0, 10},
+		{10, 20, 1, 20},
+		{10, 20, 0.5, 15},
+		{10, 13, 0.5, 12}, // 11.5 rounds up, as it always did
+		{20, 10, 0, 20},
+		{20, 10, 1, 10},
+		{14, 11, 1, 11},
+		{20, 10, 0.5, 15},
+		{14, 11, 0.9, 11}, // 11.3 is nearer the dock than a row above it
+	}
+	for _, c := range cases {
+		if got := lerpInt(c.from, c.to, c.t); got != c.want {
+			t.Errorf("lerpInt(%d, %d, %v) = %d, want %d", c.from, c.to, c.t, got, c.want)
+		}
+	}
+}
+
 // Sprite rows are all rendered at the art's full width so that per-line
 // centring cannot shear the image.
 func TestSpriteRowsAreFullWidth(t *testing.T) {
