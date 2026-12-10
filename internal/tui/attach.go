@@ -434,6 +434,19 @@ func (m *Model) messagePopover(base string) string {
 	return m.floatPopup(base, title, body, footer, outer)
 }
 
+// previewPixelBudget is the largest image the popup will decode. Decoding
+// holds the whole bitmap in memory, four bytes or more a pixel, and happens
+// inside View: a 30000×30000 file — crafted, or just a very large scan — would
+// ask for gigabytes and freeze or kill the interface the moment its chip was
+// opened. 64 megapixels is comfortably past any phone camera or 8K screenshot.
+const previewPixelBudget = 64_000_000
+
+// tooLargeToPreview reports whether an image of these dimensions is over the
+// budget. Widened first: the product of two large ints overflows on 32-bit.
+func tooLargeToPreview(width, height int) bool {
+	return int64(width)*int64(height) > previewPixelBudget
+}
+
 // imagePreview renders the image with half blocks, two pixels per cell, each
 // pixel the average colour of its patch of the source — a 4k photo collapses
 // into whatever fits the panel. The result is cached: a decode plus a few
@@ -442,6 +455,12 @@ func (m *Model) messagePopover(base string) string {
 func (m *Model) imagePreview(a *attachment, maxCols, maxRows int) string {
 	if a.preview != "" && a.previewCols == maxCols && a.previewRows == maxRows {
 		return a.preview
+	}
+	// Judged by the dimensions read from the header when the image was
+	// attached, before a byte of pixel data is touched. The image stays
+	// attached, and o still hands it to a viewer built for the job.
+	if tooLargeToPreview(a.imgW, a.imgH) {
+		return styleMuted.Render("too large to preview — o opens it in the system viewer")
 	}
 
 	f, err := os.Open(a.content)

@@ -286,7 +286,8 @@ On Linux this needs `wl-clipboard` (Wayland) or `xclip` (X11).
 Press `↑` from the top of the input to focus the chips, `←`/`→` to move
 between them, `enter` to open one in a popup — pasted text scrollable in full,
 images downsampled to coloured terminal cells, with `o` opening the image
-full-res in your system viewer — and `backspace` to remove one. Image
+full-res in your system viewer — and `backspace` to remove one. (An image over
+64 megapixels is not previewed; `o` still opens it.) Image
 previews are local only: the chat connection is text-only, so the model is
 told an image was attached but never receives it.
 
