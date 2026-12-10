@@ -153,19 +153,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	ollamaInfo := map[string]any{"url": s.opts.Ollama.BaseURL()}
+	if version, err := s.opts.Ollama.Version(r.Context()); err == nil {
+		ollamaInfo["version"] = version
+	} else {
+		// Report the daemon being down rather than failing the whole request:
+		// a client asking for info while ollama restarts still wants the rest.
+		ollamaInfo["error"] = err.Error()
+	}
+
 	info := map[string]any{
 		"id":      s.opts.ID,
 		"name":    s.opts.Name,
 		"version": s.opts.Version,
-		"ollama":  map[string]any{"url": s.opts.Ollama.BaseURL()},
-	}
-
-	if version, err := s.opts.Ollama.Version(r.Context()); err == nil {
-		info["ollama"].(map[string]any)["version"] = version
-	} else {
-		// Report the daemon being down rather than failing the whole request:
-		// a client asking for info while ollama restarts still wants the rest.
-		info["ollama"].(map[string]any)["error"] = err.Error()
+		"ollama":  ollamaInfo,
 	}
 	if models, err := s.opts.Ollama.Models(r.Context()); err == nil {
 		info["models"] = len(models)
