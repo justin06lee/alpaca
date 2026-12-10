@@ -48,7 +48,8 @@ alpaca serve — expose the local ollama daemon as a networked API
                     (persisted; pass --model "" to clear)
   --public HOST:PORT  advertise this internet-reachable address, for when you
                     have forwarded a port on the router yourself
-  --search KIND     enable web search for the model ("searxng")
+  --search KIND     enable web search for the model ("searxng"); the three
+                    flags below do nothing without it
   --search-url URL  the SearXNG instance, e.g. http://localhost:8888
   --search-results N  hits per query (default 5)
   --search-rounds N   how many searches the model may run per reply (default 3)
@@ -156,6 +157,12 @@ alpaca serve — expose the local ollama daemon as a networked API
 	warnNoModels(models)
 
 	// --- search -----------------------------------------------------------
+
+	var given []string
+	fs.Visit(func(f *flag.Flag) { given = append(given, f.Name) })
+	if warning := ignoredSearchFlags(*searchKind, given); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 
 	searchProvider, searchNote, err := buildSearch(*searchKind, *searchURL)
 	if err != nil {
@@ -618,6 +625,34 @@ func shortenError(err error) string {
 		text = text[:cut] + "…"
 	}
 	return "unavailable: " + text
+}
+
+// ignoredSearchFlags returns a warning when search was tuned but never turned
+// on, or "" when there is nothing to say. given is the flags that were passed.
+//
+// --search-url on its own reads like enough to enable search, and it is not:
+// without --search the server starts with search off and the other flags are
+// dropped. That is worth a line, not a refusal to start.
+func ignoredSearchFlags(kind string, given []string) string {
+	if strings.TrimSpace(kind) != "" {
+		return ""
+	}
+	var ignored []string
+	for _, name := range given {
+		switch name {
+		case "search-url", "search-results", "search-rounds":
+			ignored = append(ignored, "--"+name)
+		}
+	}
+	switch len(ignored) {
+	case 0:
+		return ""
+	case 1:
+		return "warning: " + ignored[0] + " has no effect without --search searxng"
+	default:
+		return "warning: " + strings.Join(ignored[:len(ignored)-1], ", ") + " and " +
+			ignored[len(ignored)-1] + " have no effect without --search searxng"
+	}
 }
 
 // buildSearch wires up the search provider named on the command line.

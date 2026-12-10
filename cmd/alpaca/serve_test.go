@@ -308,3 +308,31 @@ func TestWaitForRelease(t *testing.T) {
 		t.Errorf("gave up after %s, far past the limit", waited)
 	}
 }
+
+// --search-url without --search looks like it should turn search on. It does
+// not, and the server used to start with search off and say nothing.
+func TestIgnoredSearchFlagsWarnWithoutSearch(t *testing.T) {
+	cases := []struct {
+		name  string
+		kind  string
+		given []string
+		want  string // "" means no warning
+	}{
+		{"nothing search-related", "", []string{"port", "name"}, ""},
+		{"search on, tuned", "searxng", []string{"search", "search-url", "search-rounds"}, ""},
+		{"url alone", "", []string{"search-url"},
+			"warning: --search-url has no effect without --search searxng"},
+		{"url and rounds", "", []string{"port", "search-rounds", "search-url"},
+			"warning: --search-rounds and --search-url have no effect without --search searxng"},
+		{"all three", "", []string{"search-results", "search-rounds", "search-url"},
+			"warning: --search-results, --search-rounds and --search-url have no effect without --search searxng"},
+		// buildSearch treats a blank --search as off, so this is the same mistake.
+		{"blank search", "  ", []string{"search", "search-url"},
+			"warning: --search-url has no effect without --search searxng"},
+	}
+	for _, tc := range cases {
+		if got := ignoredSearchFlags(tc.kind, tc.given); got != tc.want {
+			t.Errorf("%s: warning = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
