@@ -204,7 +204,8 @@ func (s *Store) Save(sess *Session) error {
 	return nil
 }
 
-// Load reads one session.
+// Load reads one session, mending a branch tree that no longer matches its
+// messages.
 func (s *Store) Load(id string) (*Session, error) {
 	data, err := os.ReadFile(s.path(id))
 	if err != nil {
@@ -214,6 +215,8 @@ func (s *Store) Load(id string) (*Session, error) {
 	if err := json.Unmarshal(data, &sess); err != nil {
 		return nil, fmt.Errorf("parse session %s: %w", id, err)
 	}
+	// The file may have been edited since alpaca wrote it; see repair.
+	sess.repair()
 	return &sess, nil
 }
 
