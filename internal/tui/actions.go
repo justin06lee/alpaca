@@ -325,7 +325,13 @@ func (m *Model) quit() tea.Cmd {
 	// user watched arrive should be there when they come back.
 	m.settleStream()
 	m.discardAttachments()
-	_ = m.store.Save(m.sess)
+	// The one save with no status bar left to report to. The quit goes ahead
+	// regardless — holding someone in a program they asked to leave is worse —
+	// but the failure is kept for the command line to print, rather than the
+	// conversation vanishing without a word.
+	if err := m.store.Save(m.sess); err != nil {
+		m.exitSaveErr = fmt.Errorf("could not save the chat before exiting: %w", err)
+	}
 	m.rememberModel()
 	// ctrl+c works from anywhere — including the opening, while the
 	// connection is still being raced. There is no client yet then, and

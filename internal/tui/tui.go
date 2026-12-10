@@ -46,8 +46,12 @@ func Connected(c *client.Client) Connector {
 
 // Model is the Bubble Tea model for the chat interface.
 type Model struct {
-	connect     Connector
-	connectErr  error
+	connect    Connector
+	connectErr error
+	// exitSaveErr is the failure of the last save, the one made while
+	// quitting. Every other failed save lands on the status bar; this one
+	// happens as the status bar is going away, so it is kept for Err.
+	exitSaveErr error
 	client      *client.Client
 	store       *session.Store
 	profiles    *config.Profiles
@@ -221,9 +225,17 @@ func (m *Model) Init() tea.Cmd {
 	return tea.Batch(textarea.Blink, splashTick(), connectCmd(m.connect))
 }
 
-// Err reports a failure that ended the session, so the command line can print
-// it properly instead of the interface swallowing it.
-func (m *Model) Err() error { return m.connectErr }
+// Err reports what the interface could not say for itself, so the command
+// line can print it once the screen is gone: a connection failure that ended
+// the session before it began, or a chat that could not be saved on the way
+// out. The connection failure is reported when there are both — it is the
+// reason the session ended, and nothing was said in a chat that never opened.
+func (m *Model) Err() error {
+	if m.connectErr != nil {
+		return m.connectErr
+	}
+	return m.exitSaveErr
+}
 
 // splashTotal is how many ticks the opening runs for: long enough to draw every
 // row, and never shorter than the minimum the image stays up for.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -302,6 +303,74 @@ func TestQuitMidReplySavesThePartialReply(t *testing.T) {
 		t.Error("still streaming after quit")
 	}
 	wantSaved(t, m, id, "user: hi", "assistant: half an ans")
+}
+
+// The save made while quitting is the one failure with no status bar left to
+// show it on. It used to be thrown away: leave with an unwritable disk and
+// the conversation was gone without a word. It is now kept for the command
+// line, which prints whatever Err returns once the interface has exited.
+func TestQuitReportsAChatItCouldNotSave(t *testing.T) {
+	m := midReply(t)
+	blockSaving(t, m.sess.ID)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+
+	// The quit itself is not held up.
+	if cmd == nil || !m.quitting {
+		t.Fatal("a failed save stopped the program from quitting")
+	}
+	if _, isQuit := cmd().(tea.QuitMsg); !isQuit {
+		t.Errorf("ctrl+c returned %T, want the quit", cmd())
+	}
+
+	err := m.Err()
+	if err == nil {
+		t.Fatal("Err() = nil after a failed final save: the chat was lost silently")
+	}
+	if !strings.HasPrefix(err.Error(), "could not save the chat before exiting: ") {
+		t.Errorf("Err() = %q, want it worded for the person reading the terminal", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("Err() = %q, want the cause carried along", err)
+	}
+}
+
+// Leaving normally reports nothing, whether there was a chat to save or not —
+// and an empty chat is not a failure even when the disk would refuse it.
+func TestQuitIsSilentWhenThereIsNothingToReport(t *testing.T) {
+	m := midReply(t)
+	id := m.sess.ID
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if err := m.Err(); err != nil {
+		t.Errorf("Err() = %v after a clean quit", err)
+	}
+	wantSaved(t, m, id, "user: hi", "assistant: half an ans")
+
+	empty := readyModel(t)
+	breakStore(t)
+	empty.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if err := empty.Err(); err != nil {
+		t.Errorf("Err() = %v for an empty chat, which is never written", err)
+	}
+}
+
+// A connection failure is why the session ended; it is the one reported even
+// if a save failed as well.
+func TestConnectionErrorOutranksAFailedExitSave(t *testing.T) {
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+	blockSaving(t, m.sess.ID)
+	noRoute := errFake{"no route to the server"}
+	m.connectErr = noRoute
+
+	m.quit()
+
+	if err := m.Err(); err != noRoute {
+		t.Errorf("Err() = %v, want the connection error", err)
+	}
+	if m.exitSaveErr == nil {
+		t.Error("the save did not fail: the test is not exercising the tie")
+	}
 }
 
 // A deliberate stop reads "stopped" whether or not the cancellation error won
