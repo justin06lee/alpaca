@@ -103,6 +103,10 @@ type Model struct {
 	graphBusy  bool
 	graphDone  int
 	graphTotal int
+	// graphModel is the graphing model chosen during this run. The profile
+	// is where the choice is remembered; this is what honours it when the
+	// profile has no entry to remember it on.
+	graphModel string
 	// graphGen numbers the summarization chains. It moves on whenever one
 	// starts or the graph closes, so an answer still in flight from an
 	// earlier chain cannot continue it alongside the current one.

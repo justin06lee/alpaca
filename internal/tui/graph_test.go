@@ -276,3 +276,41 @@ func TestSummaryArrivingAfterCloseIsKept(t *testing.T) {
 		t.Errorf("saved summary = %q, want the late answer persisted", got)
 	}
 }
+
+// With no profile to record it on — the offline demo — choosing a graphing
+// model announced the choice and then went on using the chat model.
+func TestGraphModelChoiceHoldsWithoutAProfile(t *testing.T) {
+	m := branchedModel(t)
+	m.models = []client.Model{{ID: "llama3.2:latest"}, {ID: "qwen2.5:7b"}}
+	m.profileName = "demo" // no such entry, as in demo mode
+
+	if got := m.graphModelName(); got != "llama3.2:latest" {
+		t.Fatalf("graphing model = %q before any choice, want the chat model", got)
+	}
+
+	m.runSlash("/graph model qwen")
+
+	if m.status != "graphing model: qwen2.5:7b" {
+		t.Fatalf("status = %q, want the choice confirmed", m.status)
+	}
+	if got := m.graphModelName(); got != "qwen2.5:7b" {
+		t.Errorf("graphing model = %q after choosing qwen2.5:7b", got)
+	}
+	m.openGraph()
+	if view := stripANSI(m.graphView()); !strings.Contains(view, "graphing model · qwen2.5:7b") {
+		t.Errorf("graph header does not show the chosen model:\n%s", view)
+	}
+}
+
+// With a profile, the choice is recorded there and wins.
+func TestGraphModelChoiceIsRecordedOnTheProfile(t *testing.T) {
+	m := branchedModel(t)
+	m.setGraphModel("qwen2.5:7b")
+
+	if got := m.profiles.Entries["test"].GraphModel; got != "qwen2.5:7b" {
+		t.Errorf("profile graphing model = %q, want the choice recorded", got)
+	}
+	if got := m.graphModelName(); got != "qwen2.5:7b" {
+		t.Errorf("graphing model = %q, want the profile's", got)
+	}
+}

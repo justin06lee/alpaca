@@ -51,10 +51,14 @@ const (
 )
 
 // graphModelName is the model /graph summarizes with: the profile's chosen
-// graphing model, or the chat model doing double duty.
+// graphing model, failing that the one chosen this run, or the chat model
+// doing double duty.
 func (m *Model) graphModelName() string {
 	if prof, ok := m.profiles.Entries[m.profileName]; ok && prof.GraphModel != "" {
 		return prof.GraphModel
+	}
+	if m.graphModel != "" {
+		return m.graphModel
 	}
 	return m.sess.Model
 }
@@ -572,7 +576,12 @@ func (m *Model) openGraphModelPicker() tea.Cmd {
 
 // setGraphModel records the choice on the profile, so it holds across
 // sessions the same way the chat model does.
+//
+// It is kept on the model as well, for when there is no profile to hold it:
+// the offline demo has none, and the status there announced a graphing model
+// that graphModelName then never returned.
 func (m *Model) setGraphModel(id string) tea.Cmd {
+	m.graphModel = id
 	if prof, ok := m.profiles.Entries[m.profileName]; ok {
 		prof.GraphModel = id
 	}
