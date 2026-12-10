@@ -14,11 +14,9 @@ import (
 // Colour keys used by the pixel art. '.' is transparent.
 const (
 	pxWool   = 'W'
-	pxShade  = 'D'
 	pxEye    = 'E'
 	pxMuzzle = 'M'
 	pxHoof   = 'H'
-	pxInner  = 'I'
 	pxText   = 'T'
 	pxDrop   = 'S'
 	pxEmpty  = '.'
@@ -218,11 +216,9 @@ func (g *grid) rows() []string {
 func splashPalette(bright bool) map[rune]lipgloss.Style {
 	colors := map[rune]string{
 		pxWool:   "#C98A6B",
-		pxShade:  "#A66A50",
 		pxEye:    "#2A2118",
 		pxMuzzle: "#E4BA9B",
 		pxHoof:   "#6B4A38",
-		pxInner:  "#B5766A",
 		pxText:   "#E8A87C",
 		pxDrop:   "#7A4A35",
 	}
@@ -230,11 +226,9 @@ func splashPalette(bright bool) map[rune]lipgloss.Style {
 		// The beam washes everything toward white as it passes.
 		colors = map[rune]string{
 			pxWool:   "#FFF1E4",
-			pxShade:  "#FFE3CE",
 			pxEye:    "#8A7460",
 			pxMuzzle: "#FFF6EC",
 			pxHoof:   "#C9A991",
-			pxInner:  "#FFDCD2",
 			pxText:   "#FFFFFF",
 			pxDrop:   "#FFD9BC",
 		}
