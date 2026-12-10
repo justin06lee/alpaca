@@ -121,7 +121,12 @@ func validateEndpoint(endpoint string) error {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	})
 	host, port, err := net.SplitHostPort(endpoint)
-	if err != nil || host == "" || unprintable {
+	// The client builds its URL by joining scheme, endpoint, and path, so URL
+	// syntax in the host would change which host or path is requested:
+	// "trusted.example@evil.example:443" reads like one server and dials
+	// another. '%' is not in the list — an IPv6 zone such as
+	// "[fe80::1%en0]:8080" needs it.
+	if err != nil || host == "" || unprintable || strings.ContainsAny(host, `/?#@\`) {
 		return fmt.Errorf("connect string has a malformed endpoint %q: expected host:port", endpoint)
 	}
 	// ParseUint rather than Atoi so a sign is rejected along with everything

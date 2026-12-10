@@ -144,6 +144,13 @@ func TestMalformedEndpointsAreRejected(t *testing.T) {
 		{"tab", "host\t:8080"},
 		{"control character", "host\x1b[31m:8080"},
 		{"nul", "host\x00:8080"},
+		// URL syntax in the host would redirect the request the client builds.
+		{"userinfo", "trusted.example@evil.example:8080"},
+		{"path in host", "host/path:8080"},
+		{"query in host", "host?x=1:8080"},
+		{"fragment in host", "host#frag:8080"},
+		{"backslash in host", `host\evil.example:8080`},
+		{"userinfo before ipv6", "[user@fd00::1]:8080"},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,6 +193,7 @@ func TestWellFormedEndpointsAreAccepted(t *testing.T) {
 		"[fd00::1]:8080",
 		"[::1]:8080",
 		"[fe80::1%en0]:8080",
+		"my-box_2.lan:8080",
 	}
 	for _, endpoint := range good {
 		t.Run(endpoint, func(t *testing.T) {
