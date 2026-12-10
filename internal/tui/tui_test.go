@@ -319,6 +319,60 @@ func TestSlashClearKeepsModelAndSystem(t *testing.T) {
 	}
 }
 
+// /clear deletes the chat's messages — on disk as well. The store skips empty
+// sessions, so saving the emptied chat left the old file untouched, and the
+// cleared conversation came back in the saved-chat list and on --resume.
+func TestSlashClearRemovesTheSavedChat(t *testing.T) {
+	m := newTestModel(t)
+	id := m.sess.ID
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "something regrettable"})
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "noted"})
+	if cmd := m.persist(); cmd != nil {
+		t.Fatalf("could not save the chat to begin with: %s", m.status)
+	}
+	if saved, _ := m.store.List(); len(saved) != 1 {
+		t.Fatalf("store holds %d chats before the clear, want 1", len(saved))
+	}
+
+	m.runSlash("/clear")
+
+	if m.statusErr || m.status != "chat cleared" {
+		t.Errorf("status = %q (err=%v), want %q", m.status, m.statusErr, "chat cleared")
+	}
+	if _, err := m.store.Load(id); err == nil {
+		t.Error("the cleared chat is still on disk")
+	}
+	if saved, err := m.store.List(); err != nil || len(saved) != 0 {
+		t.Errorf("saved chats after the clear = %d (err %v), want none", len(saved), err)
+	}
+
+	// Clearing a chat that was never saved is not an error either.
+	m.runSlash("/clear")
+	if m.statusErr {
+		t.Errorf("clearing an unsaved chat reported %q", m.status)
+	}
+
+	// The chat itself lives on: the next message saves it under the same ID,
+	// with nothing of the old conversation in it.
+	if m.sess.ID != id {
+		t.Fatalf("clear replaced the session: %q, want %q", m.sess.ID, id)
+	}
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "a fresh start"})
+	if cmd := m.persist(); cmd != nil {
+		t.Fatalf("could not save after the clear: %s", m.status)
+	}
+	saved, err := m.store.Load(id)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(saved.Messages) != 1 || saved.Messages[0].Content != "a fresh start" {
+		t.Errorf("saved chat holds %+v, want only the new message", saved.Messages)
+	}
+	if len(saved.Tree) != 1 {
+		t.Errorf("saved chat has %d tree nodes, want only the new message's", len(saved.Tree))
+	}
+}
+
 // A message beginning with "/" is a command, not chat input.
 func TestSendRoutesSlashToCommand(t *testing.T) {
 	m := newTestModel(t)

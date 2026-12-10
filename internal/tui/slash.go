@@ -143,5 +143,14 @@ func (m *Model) clearMessages() tea.Cmd {
 	m.lastUsage = nil
 	m.lastElapsed = 0
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(), m.setStatus("chat cleared", false))
+
+	// The saved copy has to go too, and saving cannot do it: the store skips
+	// empty sessions, so a save here left the old file exactly as it was and
+	// the "cleared" chat came back, every message intact, in the saved-chat
+	// list and on --resume. The session keeps its identity in memory, so the
+	// next message saves it afresh under the same ID.
+	if err := m.store.Delete(m.sess.ID); err != nil {
+		return m.setStatus("could not delete the saved chat: "+err.Error(), true)
+	}
+	return m.setStatus("chat cleared", false)
 }
