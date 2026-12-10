@@ -25,8 +25,8 @@ type Server struct {
 }
 
 // LoadServer reads the server identity, creating and persisting a fresh one on
-// first run. The second return value reports whether a new identity was minted,
-// so `serve` can print a louder first-run banner.
+// first run. The second return value reports whether any part of the identity
+// was minted, so `serve` can print a louder first-run banner.
 func LoadServer() (*Server, bool, error) {
 	path, err := Path(serverFile)
 	if err != nil {
@@ -47,15 +47,23 @@ func LoadServer() (*Server, bool, error) {
 		return &srv, false, nil
 	}
 
-	id, err := NewID()
-	if err != nil {
-		return nil, false, err
+	// Mint only what is missing. Whatever survived is worth keeping: an API
+	// key is baked into every connect string already handed out, an id is how
+	// linked clients recognize this server, and the name and model are choices
+	// the user made. On a true first run srv is empty and all of it is minted.
+	if srv.ID == "" {
+		if srv.ID, err = NewID(); err != nil {
+			return nil, false, err
+		}
 	}
-	key, err := NewAPIKey()
-	if err != nil {
-		return nil, false, err
+	if srv.APIKey == "" {
+		if srv.APIKey, err = NewAPIKey(); err != nil {
+			return nil, false, err
+		}
 	}
-	srv = Server{ID: id, Name: DefaultName(), APIKey: key}
+	if srv.Name == "" {
+		srv.Name = DefaultName()
+	}
 	if err := srv.Save(); err != nil {
 		return nil, false, err
 	}
