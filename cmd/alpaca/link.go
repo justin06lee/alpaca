@@ -44,6 +44,9 @@ alpaca link — save a server so this machine can reach it
 	if err != nil {
 		return err
 	}
+	if err := rejectReservedID(bundle.ID); err != nil {
+		return err
+	}
 
 	// The whole read-modify-write runs under the profile lock, so linking in
 	// one terminal cannot clobber a chat saving its route in another.
@@ -128,6 +131,21 @@ alpaca link — save a server so this machine can reach it
 	}
 
 	fmt.Println("\nrun `alpaca chat` to start")
+	return nil
+}
+
+// rejectReservedID refuses a connect string claiming the local daemon's id.
+//
+// Linking matches an existing profile by id and updates it in place. A string
+// carrying the reserved id would therefore land on the local-daemon profile,
+// giving it a key and routes while it stayed flagged as local. `alpaca serve`
+// mints 12 hex characters and can never produce it, so such a string was made
+// by something else.
+func rejectReservedID(id string) error {
+	if id == localProfileID {
+		return fmt.Errorf("this connect string names the server %q, the id reserved for the ollama daemon "+
+			"on this machine — it was not produced by `alpaca serve`", id)
+	}
 	return nil
 }
 
