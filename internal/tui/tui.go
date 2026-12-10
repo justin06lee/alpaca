@@ -53,8 +53,14 @@ type Model struct {
 	profiles    *config.Profiles
 	profileName string
 
-	sess   *session.Session
-	models []client.Model
+	sess *session.Session
+	// convEpoch counts the conversations this run has had on screen: it moves
+	// on whenever the session is replaced or emptied. Work that finishes later
+	// — a web search, for one — carries the epoch it started in, and is
+	// dropped if the conversation it was for is no longer the one open. The
+	// session ID cannot do this job: /clear empties a chat and keeps its ID.
+	convEpoch int
+	models    []client.Model
 	// rendered caches formatted messages so a repaint during streaming does
 	// not re-run the markdown parser over the whole history.
 	rendered []string

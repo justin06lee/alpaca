@@ -217,22 +217,51 @@ func TestStopReportsStoppedWithoutAnErrorEvent(t *testing.T) {
 
 // Search results are context for the conversation that asked for them. A
 // search outlives a chat switch easily, and its results used to be appended
-// to whichever chat was open when they landed.
+// to whichever chat was open when they landed — or, after /clear, straight
+// back into the chat that had just been emptied.
 func TestSearchResultsForAnotherChatAreDropped(t *testing.T) {
-	m := readyModel(t)
 	results := []client.SearchResult{{Title: "Alpacas", URL: "https://example.com/alpacas", Snippet: "They hum."}}
 
-	m.Update(searchDoneMsg{session: "some-other-chat", query: "alpacas", results: results})
-
-	if len(m.sess.Messages) != 0 {
-		t.Errorf("results for another chat were added to this one: %+v", m.sess.Messages)
+	leave := map[string]func(t *testing.T, m *Model){
+		"new chat": func(t *testing.T, m *Model) { m.newSession() },
+		"clear":    func(t *testing.T, m *Model) { m.clearMessages() },
+		"opening a saved chat": func(t *testing.T, m *Model) {
+			other := session.New("llama3.2:latest", "test")
+			other.Append(client.Message{Role: client.RoleUser, Content: "an older question"})
+			if err := m.store.Save(other); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			m.pick = newPicker(pickerSession, "Saved chats", []pickerItem{{id: other.ID, title: "older"}})
+			m.mode = pickerSession
+			m.choosePicked()
+			if m.sess.ID != other.ID {
+				t.Fatalf("picker did not open the other chat")
+			}
+		},
 	}
-	if m.statusErr || !strings.Contains(m.status, "after switching chats") {
-		t.Errorf("status = %q (err=%v), want a plain note that the results came late", m.status, m.statusErr)
+	for name, away := range leave {
+		t.Run(name, func(t *testing.T) {
+			m := readyModel(t)
+			m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+			m.cacheLast()
+			asked := m.convEpoch // what runSearch records as it sets off
+
+			away(t, m)
+			before := len(m.sess.Messages)
+			m.Update(searchDoneMsg{epoch: asked, query: "alpacas", results: results})
+
+			if len(m.sess.Messages) != before {
+				t.Errorf("results for a conversation that is gone were added to this one: %+v", m.sess.Messages)
+			}
+			if m.statusErr || !strings.Contains(m.status, "after switching chats") {
+				t.Errorf("status = %q (err=%v), want a plain note that the results came late", m.status, m.statusErr)
+			}
+		})
 	}
 
-	// Results for the chat that is open still land.
-	m.Update(searchDoneMsg{session: m.sess.ID, query: "alpacas", results: results})
+	// Results for the conversation that is still open land as before.
+	m := readyModel(t)
+	m.Update(searchDoneMsg{epoch: m.convEpoch, query: "alpacas", results: results})
 	if len(m.sess.Messages) != 1 || m.sess.Messages[0].Role != client.RoleSystem {
 		t.Fatalf("results for the open chat were not added: %+v", m.sess.Messages)
 	}

@@ -46,9 +46,10 @@ type (
 	}
 
 	searchDoneMsg struct {
-		// session is the chat the search was run from. The results belong in
-		// that conversation and no other, and a search can outlast it.
-		session string
+		// epoch is the conversation the search was run from (see
+		// Model.convEpoch). The results belong in that conversation and no
+		// other, and a search can outlast it.
+		epoch   int
 		query   string
 		results []client.SearchResult
 		err     error

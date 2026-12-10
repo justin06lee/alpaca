@@ -85,6 +85,7 @@ func (m *Model) newSession() tea.Cmd {
 	model, system := m.sess.Model, m.sess.System
 	m.sess = session.New(model, m.profileName)
 	m.sess.System = system
+	m.convEpoch++
 
 	m.editFrom = -1
 	m.rendered = m.rendered[:0]
@@ -192,6 +193,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		settleCmd := m.settleStream()
 		saveCmd := m.persist()
 		m.sess = loaded
+		m.convEpoch++
 		m.editFrom = -1
 		m.lastUsage = nil
 		m.lastElapsed = 0
@@ -247,14 +249,14 @@ func (m *Model) retry() tea.Cmd {
 // decides to reach for the tool.
 func (m *Model) runSearch(query string) tea.Cmd {
 	c := m.client
-	asked := m.sess.ID
+	asked := m.convEpoch
 	return tea.Batch(
 		m.setStatus("searching: "+query, false),
 		func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
 			results, err := c.Search(ctx, query, 5)
-			return searchDoneMsg{session: asked, query: query, results: results, err: err}
+			return searchDoneMsg{epoch: asked, query: query, results: results, err: err}
 		},
 	)
 }
@@ -268,9 +270,10 @@ func (m *Model) applySearch(msg searchDoneMsg) tea.Cmd {
 		return m.setStatus("no results for "+msg.query, false)
 	}
 	// A search can take most of a minute, long enough to have moved to
-	// another chat. Its results are context for the conversation that asked,
-	// and would be noise — sent to the model on every turn — in any other.
-	if msg.session != m.sess.ID {
+	// another chat or cleared this one. Its results are context for the
+	// conversation that asked, and would be noise — sent to the model on
+	// every turn — in any other.
+	if msg.epoch != m.convEpoch {
 		return m.setStatus(fmt.Sprintf("results for %q arrived after switching chats — not added", msg.query), false)
 	}
 

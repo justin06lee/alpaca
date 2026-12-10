@@ -653,7 +653,7 @@ func TestFailedSaveIsNotOverwrittenByARoutineStatus(t *testing.T) {
 		},
 		"new chat": func(m *Model) tea.Cmd { return m.newSession() },
 		"search results": func(m *Model) tea.Cmd {
-			_, cmd := m.Update(searchDoneMsg{session: m.sess.ID, query: "alpacas", results: results})
+			_, cmd := m.Update(searchDoneMsg{epoch: m.convEpoch, query: "alpacas", results: results})
 			return cmd
 		},
 		"branch switch": func(m *Model) tea.Cmd { return m.switchVariant(0, 1) },

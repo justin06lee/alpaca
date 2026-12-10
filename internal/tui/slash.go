@@ -138,6 +138,7 @@ func (m *Model) clearMessages() tea.Cmd {
 	// than committed — left to finish, it came back into the cleared chat.
 	m.discardStream()
 	m.sess.Clear()
+	m.convEpoch++
 	m.editFrom = -1
 	m.rendered = m.rendered[:0]
 	m.lastUsage = nil
