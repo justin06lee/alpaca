@@ -99,3 +99,34 @@ func TestClipBytesToFileRejectsNonPNG(t *testing.T) {
 		t.Errorf("PNG not written: %v", err)
 	}
 }
+
+// The temp path goes into the PowerShell script as a single-quoted string:
+// taken literally, backslashes and dollar signs included.
+func TestPSQuoteIsLiteral(t *testing.T) {
+	cases := map[string]string{
+		`C:\Users\me\AppData\Local\Temp\alpaca-clipboard-1.png`: `'C:\Users\me\AppData\Local\Temp\alpaca-clipboard-1.png'`,
+		`C:\Users\$env:USERNAME\x.png`:                          `'C:\Users\$env:USERNAME\x.png'`,
+		"C:\\Users\\a`b\\x.png":                                 "'C:\\Users\\a`b\\x.png'",
+		`C:\Users\O'Brien\x.png`:                                `'C:\Users\O''Brien\x.png'`,
+		`C:\Users\O’Brien\x.png`:                                `'C:\Users\O’’Brien\x.png'`,
+		`it's "quoted"`:                                         `'it''s "quoted"'`,
+		``:                                                      `''`,
+	}
+	for in, want := range cases {
+		if got := psQuote(in); got != want {
+			t.Errorf("psQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+
+	// In the script: one pair of single quotes around the path, backslashes
+	// as written — %q used to double them — and no double-quoted string for
+	// PowerShell to expand.
+	path := `C:\Users\me\Temp\clip.png`
+	script := windowsClipScript(path)
+	if !strings.Contains(script, `$i.Save('`+path+`',`) {
+		t.Errorf("script does not carry the path literally:\n%s", script)
+	}
+	if strings.Contains(script, `"`) {
+		t.Errorf("script still has a double-quoted string:\n%s", script)
+	}
+}

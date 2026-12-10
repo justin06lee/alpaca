@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 )
 
 // errNoClipImage means the clipboard holds no image — not a failure, just
@@ -90,15 +91,41 @@ func clipBytesToFile(path, name string, args ...string) error {
 
 // windowsClipImage goes through PowerShell's clipboard API.
 func windowsClipImage(path string) error {
-	ps := fmt.Sprintf(
-		`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; `+
-			`$i=[System.Windows.Forms.Clipboard]::GetImage(); `+
-			`if($i -eq $null){exit 1}; `+
-			`$i.Save(%q,[System.Drawing.Imaging.ImageFormat]::Png)`, path)
-	if err := exec.Command("powershell", "-NoProfile", "-Command", ps).Run(); err != nil {
+	if err := exec.Command("powershell", "-NoProfile", "-Command", windowsClipScript(path)).Run(); err != nil {
 		return errNoClipImage
 	}
 	return nil
+}
+
+// windowsClipScript is the PowerShell that saves the clipboard image to path.
+func windowsClipScript(path string) string {
+	return `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; ` +
+		`$i=[System.Windows.Forms.Clipboard]::GetImage(); ` +
+		`if($i -eq $null){exit 1}; ` +
+		`$i.Save(` + psQuote(path) + `,[System.Drawing.Imaging.ImageFormat]::Png)`
+}
+
+// psQuote writes s as a PowerShell single-quoted string, the one kind
+// PowerShell takes literally: no escape character, no $variable or $(...)
+// expansion. The path used to go into a double-quoted string by way of Go's
+// %q, which is wrong twice over — %q doubles every backslash, and PowerShell,
+// having no backslash escape, kept them all; and a $ or backtick in the path
+// (a user name is enough) was expanded.
+//
+// The only thing that needs care inside single quotes is a single quote,
+// written twice — and PowerShell accepts the typographic ones as quotes too.
+func psQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		switch r {
+		case '\'', '‘', '’', '‚', '‛':
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // openInViewer hands a file to the platform's opener — the full-resolution
