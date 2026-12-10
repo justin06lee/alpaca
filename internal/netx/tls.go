@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/justin06lee/alpaca/internal/atomicfile"
 )
 
 // certLifetime is deliberately long. The certificate is pinned by fingerprint
@@ -178,12 +180,17 @@ func CreateIdentity(dir string, hosts []string) (*Identity, error) {
 
 	certPath := filepath.Join(dir, "server.crt")
 	keyPath := filepath.Join(dir, "server.key")
-	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
-		return nil, fmt.Errorf("write certificate: %w", err)
-	}
+	// Each file is replaced atomically: os.WriteFile truncates in place, so a
+	// crash mid-write would leave half a key that LoadOrCreateIdentity then
+	// refuses to load, and it keeps the old file's mode, so rotating over a
+	// key that had somehow become readable would leave it readable.
+	//
 	// The private key is the one file here that must never be world-readable.
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := atomicfile.Write(keyPath, keyPEM, 0o600); err != nil {
 		return nil, fmt.Errorf("write key: %w", err)
+	}
+	if err := atomicfile.Write(certPath, certPEM, 0o600); err != nil {
+		return nil, fmt.Errorf("write certificate: %w", err)
 	}
 
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)

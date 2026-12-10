@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,63 @@ func TestCreateIdentityPersistsWithTightPermissions(t *testing.T) {
 		if perm := info.Mode().Perm(); perm != 0o600 {
 			t.Errorf("%s permissions = %o, want 600", name, perm)
 		}
+	}
+}
+
+// --rotate-cert writes over an existing identity. The new key must come out
+// private whatever the old file's mode was — os.WriteFile only applies its mode
+// when it creates the file — and nothing but the two files may be left behind.
+func TestCreateIdentityReplacesLooseFilesWithTightOnes(t *testing.T) {
+	dir := t.TempDir()
+	old, err := CreateIdentity(dir, []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("first CreateIdentity: %v", err)
+	}
+	for _, name := range []string{"server.crt", "server.key"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0o644); err != nil {
+			t.Fatalf("loosen %s: %v", name, err)
+		}
+	}
+
+	rotated, err := CreateIdentity(dir, []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("rotating CreateIdentity: %v", err)
+	}
+	if rotated.Fingerprint == old.Fingerprint {
+		t.Error("rotation kept the old certificate")
+	}
+
+	if runtime.GOOS != "windows" { // no unix permission bits to assert on
+		for _, name := range []string{"server.crt", "server.key"} {
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatalf("stat %s: %v", name, err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Errorf("%s permissions = %o after rotation, want 600", name, perm)
+			}
+		}
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 2 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("cert dir holds %v, want only server.crt and server.key", names)
+	}
+
+	// What is on disk must be the pair that was returned, and must load.
+	loaded, err := LoadOrCreateIdentity(dir, []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("load the rotated identity: %v", err)
+	}
+	if loaded.Fingerprint != rotated.Fingerprint {
+		t.Errorf("disk holds %s, CreateIdentity returned %s", loaded.Fingerprint, rotated.Fingerprint)
 	}
 }
 
