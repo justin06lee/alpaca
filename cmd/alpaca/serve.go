@@ -506,6 +506,11 @@ type bannerInfo struct {
 	search        string
 }
 
+// freshIdentityNote is shown when any part of the identity was minted on this
+// start. That is a first run, but also a server.json that had lost its id or
+// its key and had only that part replaced, so it does not say "first run".
+const freshIdentityNote = "(new identity — saved and reused from now on)"
+
 func printBanner(info bannerInfo) {
 	// The chat interface's terracotta palette, so `serve` and `chat` read as
 	// two faces of one program. lipgloss degrades the hex values to the
@@ -600,7 +605,7 @@ func printBanner(info bannerInfo) {
 	fmt.Fprintf(out, "  %s %s\n", muted.Render("cert sha256"), muted.Render(info.fingerprint[:32]+"…"))
 	if info.fresh {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, muted.Render("  (first run — this identity is saved and will be reused)"))
+		fmt.Fprintln(out, muted.Render("  "+freshIdentityNote))
 	}
 
 	fmt.Fprintln(out)

@@ -336,3 +336,14 @@ func TestIgnoredSearchFlagsWarnWithoutSearch(t *testing.T) {
 		}
 	}
 }
+
+// The note is printed whenever part of the identity was minted, which is not
+// only a first run: a server.json missing its key gets just the key replaced.
+func TestFreshIdentityNoteDoesNotClaimAFirstRun(t *testing.T) {
+	if strings.Contains(freshIdentityNote, "first run") {
+		t.Errorf("note = %q, which is false when only a lost key was re-minted", freshIdentityNote)
+	}
+	if !strings.Contains(freshIdentityNote, "saved") {
+		t.Errorf("note = %q, want it to say the identity persists", freshIdentityNote)
+	}
+}
