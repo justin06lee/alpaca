@@ -143,21 +143,32 @@ func browse(ctx context.Context, onResult func(Result) bool) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for entry := range entries {
-			result := fromEntry(entry)
-			if result.ID == "" || len(result.Endpoints) == 0 {
-				continue // not one of ours, or unusable
-			}
-			if !onResult(result) {
-				cancel()
-				// Keep draining so the resolver's send never blocks.
-			}
-		}
+		deliver(entries, onResult, cancel)
 	}()
 
 	err := zeroconf.Browse(scanCtx, Service, Domain, entries)
 	<-done
 	return err
+}
+
+// deliver hands each usable answer to onResult until it returns false, then
+// calls stop. It keeps reading until entries is closed either way, so the
+// resolver's send never blocks — but nothing read after the stop is delivered.
+func deliver(entries <-chan *zeroconf.ServiceEntry, onResult func(Result) bool, stop func()) {
+	stopped := false
+	for entry := range entries {
+		if stopped {
+			continue
+		}
+		result := fromEntry(entry)
+		if result.ID == "" || len(result.Endpoints) == 0 {
+			continue // not one of ours, or unusable
+		}
+		if !onResult(result) {
+			stopped = true
+			stop()
+		}
+	}
 }
 
 // Caps, in characters, on the text an answer may carry. Each is well above

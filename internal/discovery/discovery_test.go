@@ -124,6 +124,58 @@ func TestFromEntryCapsFieldLengths(t *testing.T) {
 	}
 }
 
+// queued returns a closed channel holding one alpaca answer per id, as the
+// resolver would leave it at the end of a scan.
+func queued(t *testing.T, ids ...string) chan *zeroconf.ServiceEntry {
+	t.Helper()
+	entries := make(chan *zeroconf.ServiceEntry, len(ids))
+	for _, id := range ids {
+		entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=" + id}}
+		entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
+		entries <- entry
+	}
+	close(entries)
+	return entries
+}
+
+// "Returning false from onResult stops the scan." Answers already in flight
+// still have to be read, or the resolver blocks on its send — but they used to
+// be handed to onResult as well, after it had said stop.
+func TestDeliverStopsCallingBackOnceToldToStop(t *testing.T) {
+	entries := queued(t, "one", "two", "three")
+
+	var delivered []string
+	stops := 0
+	deliver(entries, func(r Result) bool {
+		delivered = append(delivered, r.ID)
+		return false
+	}, func() { stops++ })
+
+	if len(delivered) != 1 || delivered[0] != "one" {
+		t.Errorf("delivered %v, want only the answer that ended the scan", delivered)
+	}
+	if stops != 1 {
+		t.Errorf("stop called %d times, want 1", stops)
+	}
+	if left := len(entries); left != 0 {
+		t.Errorf("%d answers were left unread; the resolver would block sending them", left)
+	}
+}
+
+func TestDeliverKeepsGoingWhileAsked(t *testing.T) {
+	entries := queued(t, "one", "two", "three")
+
+	var delivered []string
+	deliver(entries, func(r Result) bool {
+		delivered = append(delivered, r.ID)
+		return true
+	}, func() { t.Error("stop called although onResult never asked for it") })
+
+	if len(delivered) != 3 {
+		t.Errorf("delivered %v, want all three answers", delivered)
+	}
+}
+
 // A genuine advertise-then-discover round trip over the loopback/local
 // interfaces. Skipped when the environment blocks multicast, which is common in
 // containers and locked-down CI.
