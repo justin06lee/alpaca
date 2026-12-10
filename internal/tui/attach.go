@@ -12,7 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -135,7 +134,12 @@ func (m *Model) attachClipboard() tea.Cmd {
 		return m.setStatus(err.Error(), true)
 	}
 
-	if text, err := clipboard.ReadAll(); err == nil && text != "" {
+	text, err := readClipboard()
+	if errors.Is(err, errClipTimeout) {
+		// Not "nothing on the clipboard": nobody knows what is on it.
+		return m.setStatus(err.Error(), true)
+	}
+	if err == nil && text != "" {
 		return m.handlePaste(text)
 	}
 	return m.setStatus("nothing on the clipboard", false)
@@ -337,7 +341,7 @@ func (m *Model) handlePopupKey(msg tea.KeyMsg) tea.Cmd {
 
 	if msg.String() == "y" || msg.String() == "c" {
 		if text, ok := m.popupCopyText(); ok {
-			if err := clipboard.WriteAll(text); err != nil {
+			if err := writeClipboard(text); err != nil {
 				return m.setStatus("clipboard unavailable: "+err.Error(), true)
 			}
 			return m.setStatus(fmt.Sprintf("copied %d lines", strings.Count(text, "\n")+1), false)

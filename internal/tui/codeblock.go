@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -243,7 +242,7 @@ func (m *Model) copyCodeBlock(idx int) tea.Cmd {
 		return m.setStatus("no code block there", true)
 	}
 	body := blocks[idx].body
-	if err := clipboard.WriteAll(body); err != nil {
+	if err := writeClipboard(body); err != nil {
 		return m.setStatus("clipboard unavailable: "+err.Error(), true)
 	}
 

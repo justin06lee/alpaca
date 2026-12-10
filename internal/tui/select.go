@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -116,7 +115,7 @@ func (m *Model) copySelection() tea.Cmd {
 		m.sel = selection{}
 		return nil
 	}
-	if err := clipboard.WriteAll(text); err != nil {
+	if err := writeClipboard(text); err != nil {
 		return m.setStatus("clipboard unavailable: "+err.Error(), true)
 	}
 	if lines := strings.Count(text, "\n") + 1; lines > 1 {

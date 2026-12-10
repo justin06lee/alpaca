@@ -10,24 +10,79 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/atotto/clipboard"
 )
 
 // errNoClipImage means the clipboard holds no image — not a failure, just
 // nothing for the image path to do; the caller falls back to text.
 var errNoClipImage = errors.New("no image on the clipboard")
 
-// errClipTimeout means the clipboard helper never answered. It is a failure
-// in its own right rather than another "no image": falling back to a text
-// paste would only ask the same silent clipboard a second question.
-var errClipTimeout = errors.New("the clipboard did not respond — paste abandoned")
+// errClipTimeout means the clipboard never answered. It is a failure in its
+// own right rather than another "no image": falling back to a text paste
+// would only ask the same silent clipboard a second question.
+var errClipTimeout = errors.New("the clipboard did not respond")
 
-// clipTimeout bounds every clipboard helper. They run synchronously inside
-// Update, and a clipboard read waits on whichever program owns the selection
-// — an unresponsive one (xclip against a hung X client is the classic) used
-// to freeze the whole interface with no way out but killing the terminal.
-// A healthy clipboard answers in milliseconds. A variable so tests can
-// shorten it.
+// clipTimeout bounds every trip to the clipboard, images and text alike. They
+// are made synchronously inside Update, and a clipboard waits on whichever
+// program owns the selection — an unresponsive one (xclip against a hung X
+// client is the classic) used to freeze the whole interface with no way out
+// but killing the terminal. A healthy clipboard answers in milliseconds. A
+// variable so tests can shorten it.
 var clipTimeout = 5 * time.Second
+
+// The library calls behind the text clipboard. Variables so tests can stand
+// in a clipboard that is slow or broken without touching the real one.
+var (
+	clipWrite = clipboard.WriteAll
+	clipRead  = clipboard.ReadAll
+)
+
+// writeClipboard puts text on the OS clipboard, giving up after clipTimeout.
+//
+// The library shells out — pbcopy, xclip, wl-copy — and offers no way to
+// cancel, so the call runs in a goroutine and a timeout simply stops waiting
+// for it. The goroutine is abandoned to finish whenever its helper does, or
+// never; the result channel is buffered so that it can always deliver and
+// exit rather than block on a receiver that has gone.
+func writeClipboard(text string) error {
+	done := make(chan error, 1)
+	write := clipWrite
+	go func() { done <- write(text) }()
+
+	timer := time.NewTimer(clipTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errClipTimeout
+	}
+}
+
+// readClipboard returns the text on the OS clipboard, giving up after
+// clipTimeout the same way writeClipboard does.
+func readClipboard() (string, error) {
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	read := clipRead
+	go func() {
+		text, err := read()
+		done <- result{text, err}
+	}()
+
+	timer := time.NewTimer(clipTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.text, r.err
+	case <-timer.C:
+		return "", errClipTimeout
+	}
+}
 
 // runClipTool runs a clipboard helper to completion, or until clipTimeout,
 // and returns what it printed.

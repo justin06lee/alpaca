@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/justin06lee/alpaca/internal/client"
 )
 
 // stageClipImage stages path as a clipboard-style image chip, the way
@@ -166,5 +167,101 @@ func TestPSQuoteIsLiteral(t *testing.T) {
 	}
 	if strings.Contains(script, `"`) {
 		t.Errorf("script still has a double-quoted string:\n%s", script)
+	}
+}
+
+// fakeClipboard stands a pretend clipboard in for the real one for the length
+// of a test, with a short timeout. It returns what was last written.
+func fakeClipboard(t *testing.T, write func(string) error, read func() (string, error)) {
+	t.Helper()
+	oldWrite, oldRead, oldTimeout := clipWrite, clipRead, clipTimeout
+	clipWrite, clipRead, clipTimeout = write, read, 100*time.Millisecond
+	t.Cleanup(func() { clipWrite, clipRead, clipTimeout = oldWrite, oldRead, oldTimeout })
+}
+
+// Every copy in the interface goes through the text clipboard, synchronously,
+// inside Update — and the library behind it shells out with no timeout. A
+// clipboard that never answers must cost a status line, not the terminal.
+func TestTextClipboardIsAbandonedAfterTheTimeout(t *testing.T) {
+	// Released at the end so the abandoned goroutines can finish.
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	fakeClipboard(t,
+		func(string) error { <-hung; return nil },
+		func() (string, error) { <-hung; return "too late", nil },
+	)
+
+	start := time.Now()
+	if err := writeClipboard("text"); !errors.Is(err, errClipTimeout) {
+		t.Errorf("hung write returned %v, want the timeout", err)
+	}
+	text, err := readClipboard()
+	if !errors.Is(err, errClipTimeout) || text != "" {
+		t.Errorf("hung read returned %q, %v; want nothing and the timeout", text, err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("two hung calls took %s, want each bounded by the timeout", elapsed)
+	}
+
+	// What the user sees: an error on the status bar, and the interface back.
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "a reply"})
+	m.copyLastReply()
+	if !m.statusErr || m.status != "clipboard unavailable: "+errClipTimeout.Error() {
+		t.Errorf("status = %q (err=%v), want the timeout reported", m.status, m.statusErr)
+	}
+}
+
+// A clipboard that answers is passed straight through, results and ordinary
+// errors alike.
+func TestTextClipboardPassesThrough(t *testing.T) {
+	var held string
+	fakeClipboard(t,
+		func(text string) error { held = text; return nil },
+		func() (string, error) { return held, nil },
+	)
+
+	if err := writeClipboard("hello"); err != nil {
+		t.Fatalf("writeClipboard: %v", err)
+	}
+	if text, err := readClipboard(); err != nil || text != "hello" {
+		t.Errorf("readClipboard = %q, %v; want what was written", text, err)
+	}
+
+	// Each way of copying lands on the clipboard through the same door.
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "Here:\n```go\na := 1\n```"})
+	m.rebuildCache()
+	m.refreshViewport(true)
+
+	m.copyLastReply()
+	if held != "Here:\n```go\na := 1\n```" || m.statusErr {
+		t.Errorf("ctrl+y put %q on the clipboard (status %q)", held, m.status)
+	}
+	m.copyLastCodeBlock()
+	if held != "a := 1" || m.statusErr {
+		t.Errorf("ctrl+g put %q on the clipboard (status %q)", held, m.status)
+	}
+	m.attachments = []attachment{{kind: attachText, content: "pasted\ntext", lines: 2}}
+	m.viewAttach = 0
+	m.handlePopupKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if held != "pasted\ntext" || m.statusErr {
+		t.Errorf("y in the popup put %q on the clipboard (status %q)", held, m.status)
+	}
+
+	broken := errors.New("no clipboard utilities available")
+	fakeClipboard(t,
+		func(string) error { return broken },
+		func() (string, error) { return "", broken },
+	)
+	if err := writeClipboard("x"); !errors.Is(err, broken) {
+		t.Errorf("write error = %v, want the library's own", err)
+	}
+	if _, err := readClipboard(); !errors.Is(err, broken) {
+		t.Errorf("read error = %v, want the library's own", err)
+	}
+	m.copyLastReply()
+	if !m.statusErr || m.status != "clipboard unavailable: no clipboard utilities available" {
+		t.Errorf("status = %q, want the ordinary failure worded as before", m.status)
 	}
 }

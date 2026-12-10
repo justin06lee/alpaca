@@ -7,7 +7,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/session"
@@ -296,7 +295,7 @@ func (m *Model) copyLastReply() tea.Cmd {
 	if !ok {
 		return m.setStatus("no reply to copy yet", false)
 	}
-	if err := clipboard.WriteAll(msg.Content); err != nil {
+	if err := writeClipboard(msg.Content); err != nil {
 		return m.setStatus("clipboard unavailable: "+err.Error(), true)
 	}
 	return m.setStatus(fmt.Sprintf("copied %d characters", utf8.RuneCountInString(msg.Content)), false)
