@@ -18,7 +18,7 @@ import (
 func runChat(args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca chat — open the chat interface
 
   --local              talk to the ollama daemon on this machine
@@ -28,6 +28,7 @@ alpaca chat — open the chat interface
   --model NAME         start with this model
   --resume             continue the most recent chat instead of starting fresh
   --endpoint HOST:PORT connect to exactly this address, skipping discovery
+                       (over TLS unless it is a loopback or private IP)
   --tls                force TLS even on the local network
   --no-discovery       skip the mDNS scan
 
@@ -45,7 +46,7 @@ that even when a remote server is the default.
 	endpoint := fs.String("endpoint", "", "")
 	forceTLS := fs.Bool("tls", false, "")
 	noDiscovery := fs.Bool("no-discovery", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 

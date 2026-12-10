@@ -15,8 +15,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/connect"
 	"github.com/justin06lee/alpaca/internal/discovery"
@@ -35,10 +38,10 @@ const maxLANHints = 4
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca serve — expose the local ollama daemon as a networked API
 
-  --port N          port to listen on (default 8080)
+  --port N          port to listen on (default 8080; 0 picks a free one)
   --bind ADDR       address to bind (default: all interfaces, IPv4 and IPv6)
   --ollama URL      ollama daemon address (default http://127.0.0.1:11434)
   --name NAME       friendly name shown to clients (default: this hostname)
@@ -46,7 +49,8 @@ alpaca serve — expose the local ollama daemon as a networked API
                     (persisted; pass --model "" to clear)
   --public HOST:PORT  advertise this internet-reachable address, for when you
                     have forwarded a port on the router yourself
-  --search KIND     enable web search for the model ("searxng")
+  --search KIND     enable web search for the model ("searxng"); the three
+                    flags below do nothing without it
   --search-url URL  the SearXNG instance, e.g. http://localhost:8888
   --search-results N  hits per query (default 5)
   --search-rounds N   how many searches the model may run per reply (default 3)
@@ -83,7 +87,13 @@ alpaca serve — expose the local ollama daemon as a networked API
 	quiet := fs.Bool("quiet", false, "")
 	verbose := fs.Bool("verbose", false, "")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := validatePort(*port); err != nil {
+		return err
+	}
+	if err := validatePublic(*publicAddr); err != nil {
 		return err
 	}
 
@@ -137,9 +147,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	daemonVersion, err := daemon.Version(probeCtx)
 	cancelProbe()
 	if err != nil {
-		return fmt.Errorf("cannot reach ollama at %s.\n"+
-			"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n"+
-			"  (%v)", daemon.BaseURL(), err)
+		return client.UnreachableOllama(daemon.BaseURL(), err)
 	}
 
 	modelCtx, cancelModels := context.WithTimeout(context.Background(), 10*time.Second)
@@ -151,6 +159,12 @@ alpaca serve — expose the local ollama daemon as a networked API
 	warnNoModels(models)
 
 	// --- search -----------------------------------------------------------
+
+	var given []string
+	fs.Visit(func(f *flag.Flag) { given = append(given, f.Name) })
+	if warning := ignoredSearchFlags(*searchKind, given); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 
 	searchProvider, searchNote, err := buildSearch(*searchKind, *searchURL)
 	if err != nil {
@@ -193,12 +207,16 @@ alpaca serve — expose the local ollama daemon as a networked API
 	listenAddr := net.JoinHostPort(*bind, strconv.Itoa(*port))
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		if strings.Contains(err.Error(), "address already in use") {
+		if addrInUse(err) {
 			return fmt.Errorf("port %d is already in use — stop whatever is using it, "+
 				"or pick another with --port", *port)
 		}
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
 	}
+	// Everything from here on advertises the port actually held. With --port 0
+	// the system picks one, and the flag's value would announce port 0 in the
+	// LAN hints, the mDNS record, the port forward, and the banner.
+	boundPort := listenerPort(listener, *port)
 
 	sniffer := netx.Sniff(listener)
 	defer sniffer.Close()
@@ -233,7 +251,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	// --- reachability -----------------------------------------------------
 
-	portStr := strconv.Itoa(*port)
+	portStr := strconv.Itoa(boundPort)
 	// Only addresses on networks alpaca can treat as private become plain-HTTP
 	// hints. Globally routable ones are held back for the TLS route below.
 	trustedEndpoints := netx.TrustedHostPorts(portStr)
@@ -241,7 +259,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	var advertisement *discovery.Advertisement
 	if !*noMDNS {
-		advertisement, err = discovery.Advertise(identity.ID, identity.Name, *port, tlsIdentity.Fingerprint)
+		advertisement, err = discovery.Advertise(identity.ID, identity.Name, boundPort, tlsIdentity.Fingerprint)
 		if err != nil {
 			log.Warn("could not announce on the local network", "error", err)
 		}
@@ -259,7 +277,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	if public == "" && !*noPortmap {
 		mapCtx, cancelMap := context.WithTimeout(ctx, 12*time.Second)
-		mapping, mapErr = portmap.Map(mapCtx, *port)
+		mapping, mapErr = portmap.Map(mapCtx, boundPort)
 		cancelMap()
 		if mapping != nil {
 			if mapping.Reachable() {
@@ -311,7 +329,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	printBanner(bannerInfo{
 		identity:      identity,
 		fresh:         fresh,
-		port:          *port,
+		port:          boundPort,
 		models:        len(models),
 		firstModel:    firstModelName(models),
 		daemonVersion: daemonVersion,
@@ -328,25 +346,114 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	// --- run --------------------------------------------------------------
 
+	// A listener dying and ctrl-c leave by the same door. Returning straight
+	// from the first skipped the wait below, so the process exited with the
+	// router's port forward still open.
+	var stopped error
 	select {
 	case err := <-serveErr:
-		return fmt.Errorf("server stopped: %w", err)
+		stopped = fmt.Errorf("server stopped: %w", err)
+		// Maintain releases the forward when the context ends, which nothing
+		// else is going to do on this path.
+		stop()
 	case <-ctx.Done():
+		fmt.Fprintln(os.Stderr, "\nshutting down…")
 	}
 
-	fmt.Fprintln(os.Stderr, "\nshutting down…")
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
 	_ = plainSrv.Shutdown(shutdownCtx)
 	_ = tlsSrv.Shutdown(shutdownCtx)
 	// Wait for Maintain to release the port forward: exiting first would leave
 	// the hole in the router open until the lease expires on its own.
-	if maintainDone != nil {
-		select {
-		case <-maintainDone:
-		case <-time.After(6 * time.Second):
-			log.Warn("gave up waiting for the router to release the port forward")
-		}
+	if !waitForRelease(maintainDone, 6*time.Second) {
+		log.Warn("gave up waiting for the router to release the port forward")
+	}
+	return stopped
+}
+
+// waitForRelease blocks until done closes, and reports false if limit passes
+// first. A nil channel means there is no port forward to wait for.
+func waitForRelease(done <-chan struct{}, limit time.Duration) bool {
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
+// wsaeaddrinuse is Winsock's "address in use". Windows reports that rather
+// than the errno, and package syscall has no name for it.
+const wsaeaddrinuse = syscall.Errno(10048)
+
+// addrInUse reports whether a listen failed because the port is taken.
+//
+// It asks the error rather than reading it: the wording is the system's
+// strerror text and is not the same everywhere. On unix the chain unwraps to
+// EADDRINUSE. On Windows syscall.EADDRINUSE is a constant Go invented, which
+// the system never returns, so the Winsock code is checked by value instead.
+// The substring test stays as a fallback for an error that reaches here
+// already flattened to text.
+func addrInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, wsaeaddrinuse) {
+		return true
+	}
+	return strings.Contains(err.Error(), "address already in use")
+}
+
+// listenerPort reports the TCP port a listener holds, which is not the one
+// asked for when that was 0. The requested port is the fallback for a listener
+// that is not TCP.
+func listenerPort(ln net.Listener, requested int) int {
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok && addr.Port != 0 {
+		return addr.Port
+	}
+	return requested
+}
+
+// validatePort checks --port before anything has been started. Out of range,
+// it was only caught by net.Listen, after ollama had been probed and the
+// identity loaded or minted, as "listen tcp: address 70000: invalid port".
+func validatePort(port int) error {
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("--port wants a number from 0 to 65535 (0 picks a free port), got %d", port)
+	}
+	return nil
+}
+
+// validatePublic checks --public before anything has been started.
+//
+// The address goes into the certificate's SANs and the connect string. A
+// malformed one was dropped from the first without a word and refused by the
+// second, but only once the port was bound, mDNS was announcing, and the
+// router had been asked for a forward. Empty means the flag was not given.
+func validatePublic(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	malformed := fmt.Errorf("--public wants HOST:PORT, e.g. home.example.com:8080 (got %q)", addr)
+
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return malformed
+	}
+	// The same characters the connect string refuses in a host, so nothing
+	// passes here only to be turned away later.
+	if strings.ContainsAny(host, `/?#@\`) || strings.ContainsFunc(addr, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return malformed
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Errorf("--public wants HOST:PORT with a port from 1 to 65535, "+
+			"e.g. home.example.com:8080 (got %q)", addr)
 	}
 	return nil
 }
@@ -410,6 +517,11 @@ type bannerInfo struct {
 	mdns          bool
 	search        string
 }
+
+// freshIdentityNote is shown when any part of the identity was minted on this
+// start. That is a first run, but also a server.json that had lost its id or
+// its key and had only that part replaced, so it does not say "first run".
+const freshIdentityNote = "(new identity — saved and reused from now on)"
 
 func printBanner(info bannerInfo) {
 	// The chat interface's terracotta palette, so `serve` and `chat` read as
@@ -505,7 +617,7 @@ func printBanner(info bannerInfo) {
 	fmt.Fprintf(out, "  %s %s\n", muted.Render("cert sha256"), muted.Render(info.fingerprint[:32]+"…"))
 	if info.fresh {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, muted.Render("  (first run — this identity is saved and will be reused)"))
+		fmt.Fprintln(out, muted.Render("  "+freshIdentityNote))
 	}
 
 	fmt.Fprintln(out)
@@ -521,9 +633,43 @@ func shortenError(err error) string {
 		text = text[:idx] + " …"
 	}
 	if len(text) > 90 {
-		text = text[:90] + "…"
+		// Back up to the start of a character: a router's error text is not
+		// always ASCII, and half of one prints as garbage.
+		cut := 90
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "…"
 	}
 	return "unavailable: " + text
+}
+
+// ignoredSearchFlags returns a warning when search was tuned but never turned
+// on, or "" when there is nothing to say. given is the flags that were passed.
+//
+// --search-url on its own reads like enough to enable search, and it is not:
+// without --search the server starts with search off and the other flags are
+// dropped. That is worth a line, not a refusal to start.
+func ignoredSearchFlags(kind string, given []string) string {
+	if strings.TrimSpace(kind) != "" {
+		return ""
+	}
+	var ignored []string
+	for _, name := range given {
+		switch name {
+		case "search-url", "search-results", "search-rounds":
+			ignored = append(ignored, "--"+name)
+		}
+	}
+	switch len(ignored) {
+	case 0:
+		return ""
+	case 1:
+		return "warning: " + ignored[0] + " has no effect without --search searxng"
+	default:
+		return "warning: " + strings.Join(ignored[:len(ignored)-1], ", ") + " and " +
+			ignored[len(ignored)-1] + " have no effect without --search searxng"
+	}
 }
 
 // buildSearch wires up the search provider named on the command line.

@@ -6,7 +6,10 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -40,7 +43,7 @@ func main() {
 		// A pipe, a redirect, or anything else without a terminal on both
 		// ends. The interface needs one, so say how this works instead of
 		// painting a screen into something that cannot show it.
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 
@@ -66,19 +69,83 @@ func main() {
 		fmt.Println("alpaca " + buildVersion())
 		return
 	case "help", "--help", "-h":
-		usage()
+		// Help that was asked for is the command's output, so it goes where
+		// output goes and can be paged or searched. Usage shown because of a
+		// mistake, as below, is a diagnostic and stays on stderr.
+		usage(os.Stdout)
 		return
 	default:
 		fmt.Fprintf(os.Stderr, "alpaca: unknown command %q\n\n", command)
-		usage()
+		usage(os.Stderr)
 		os.Exit(2)
 	}
 
-	if err != nil {
+	code, report := exitStatus(err)
+	if report {
 		// Errors are written for a person reading a terminal, so they get a
 		// bare message rather than a Go-style wrapped chain prefix.
 		fmt.Fprintln(os.Stderr, "alpaca: "+err.Error())
-		os.Exit(1)
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+// errHelp is returned by a command whose usage text was asked for and has
+// been printed. That is the command doing what it was told, not a failure.
+var errHelp = errors.New("help requested")
+
+// errUsage marks a mistake on the command line that has already been reported
+// to the user, so main must not print it a second time.
+var errUsage = errors.New("usage error")
+
+// parseFlags parses a subcommand's flags and sorts the two ways that can stop
+// short into the sentinels above.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	return parseFlagsTo(fs, args, os.Stdout, os.Stderr)
+}
+
+// parseFlagsTo is parseFlags with the two streams named.
+//
+// Every flag set uses ContinueOnError, under which the flag package prints as
+// it parses: the usage text for --help, and the offending flag plus the usage
+// text for a mistake, all to one stream. Passing its error straight up made
+// main print it again, and leaving the printing to it put help that was asked
+// for on stderr, where `alpaca serve --help | less` showed nothing.
+//
+// So the package is kept quiet and the printing is done here, where the
+// reason is known: requested help is output and goes to stdout; a mistake is a
+// diagnostic and goes to stderr, once, in the flag package's own words.
+func parseFlagsTo(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) error {
+	fs.SetOutput(io.Discard)
+	err := fs.Parse(args)
+	switch {
+	case err == nil:
+		fs.SetOutput(stderr)
+		return nil
+	case errors.Is(err, flag.ErrHelp):
+		fs.SetOutput(stdout)
+		fs.Usage()
+		return errHelp
+	default:
+		fs.SetOutput(stderr)
+		fmt.Fprintln(stderr, err)
+		fs.Usage()
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+}
+
+// exitStatus turns a command's result into the process exit code, and says
+// whether the error still needs printing. Help is success; a usage error is 2,
+// the code an unknown command already gets; anything else is 1.
+func exitStatus(err error) (code int, report bool) {
+	switch {
+	case err == nil, errors.Is(err, errHelp):
+		return 0, false
+	case errors.Is(err, errUsage):
+		return 2, false
+	default:
+		return 1, true
 	}
 }
 
@@ -101,8 +168,8 @@ func buildVersion() string {
 	return "dev"
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, strings.TrimLeft(`
+func usage(w io.Writer) {
+	fmt.Fprint(w, strings.TrimLeft(`
 alpaca — self-host a model, use it everywhere
 
 ON THIS MACHINE

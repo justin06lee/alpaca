@@ -3,9 +3,11 @@ package client
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +109,27 @@ func TestConnectRejectsSomethingElseListening(t *testing.T) {
 	_, err := Connect(context.Background(), prof, Options{SkipDiscovery: true, Timeout: 3 * time.Second})
 	if err == nil {
 		t.Fatal("Connect succeeded against a non-alpaca server")
+	}
+}
+
+// The health reply comes from whatever answered at that address, before it has
+// proved anything, so it must not be able to make the client read without
+// bound. An oversized body is cut off and so fails to parse, however valid the
+// JSON would have been had it all been read.
+func TestProbeBoundsTheHealthBody(t *testing.T) {
+	padding := strings.Repeat("a", 4*maxHealthBody)
+	bloated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"pad":%q,"ok":true,"id":"server-1","service":"alpaca"}`, padding)
+	}))
+	defer bloated.Close()
+
+	prof := &config.Profile{ID: "server-1", Name: "test", APIKey: testKey}
+	_, err := probe(context.Background(), candidate{endpoint: hostPort(bloated.URL)}, prof)
+	if err == nil {
+		t.Fatal("probe read a health reply far past the cap")
+	}
+	if !strings.Contains(err.Error(), "not an alpaca server") {
+		t.Errorf("error = %v, want the reply rejected as not an alpaca server", err)
 	}
 }
 
@@ -212,6 +235,87 @@ func TestConnectErrorNamesEveryRouteTried(t *testing.T) {
 	}
 }
 
+// blackHole accepts connections and never answers them, the way a firewall
+// that drops rather than rejects looks from the client.
+func blackHole(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			conn.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+// When the overall deadline cuts a probe off, its failure and the cancelled
+// race are ready at the same instant. The failure used to be dropped on a coin
+// toss, leaving "no routes to try" for a profile that plainly had one.
+func TestConnectTimeoutStillNamesTheRouteTried(t *testing.T) {
+	endpoint := blackHole(t)
+	prof := &config.Profile{ID: "server-1", Name: "workshop", APIKey: testKey,
+		LAN: []string{endpoint}}
+
+	// Repeated, because the old behaviour was right about half the time.
+	for i := 0; i < 20; i++ {
+		_, err := Connect(context.Background(), prof, Options{SkipDiscovery: true, Timeout: 50 * time.Millisecond})
+		if err == nil {
+			t.Fatal("Connect succeeded against a listener that never answers")
+		}
+		if strings.Contains(err.Error(), "no routes to try") {
+			t.Fatalf("attempt %d claimed there was nothing to try:\n%s", i, err)
+		}
+		if !strings.Contains(err.Error(), endpoint) {
+			t.Fatalf("attempt %d did not name the route that timed out:\n%s", i, err)
+		}
+	}
+}
+
+// "No routes to try" is only true when nothing was launched. A route that was
+// launched and never reported has to read as tried.
+func TestConnectionErrorTellsUntriedFromUnanswered(t *testing.T) {
+	prof := &config.Profile{Name: "workshop"}
+
+	none := connectionError(prof, nil, 0).Error()
+	if !strings.Contains(none, "no routes to try") {
+		t.Errorf("nothing launched: %q, want it to say there were no routes", none)
+	}
+
+	silent := connectionError(prof, nil, 2).Error()
+	if strings.Contains(silent, "no routes to try") {
+		t.Errorf("two routes launched, none reported: %q claims there was nothing to try", silent)
+	}
+	for _, want := range []string{"workshop", "tried 2 routes", "alpaca serve"} {
+		if !strings.Contains(silent, want) {
+			t.Errorf("two routes launched, none reported: %q is missing %q", silent, want)
+		}
+	}
+	if one := connectionError(prof, nil, 1).Error(); !strings.Contains(one, "tried 1 route ") {
+		t.Errorf("one route launched: %q, want the singular", one)
+	}
+}
+
 func TestForceEndpointSkipsTheRace(t *testing.T) {
 	live := fakeGateway(t, "server-1", nil)
 	other := fakeGateway(t, "server-1", nil)
@@ -225,6 +329,35 @@ func TestForceEndpointSkipsTheRace(t *testing.T) {
 	}
 	if c.Route().Endpoint != hostPort(live.URL) {
 		t.Errorf("endpoint = %q, want the forced one", c.Route().Endpoint)
+	}
+}
+
+// --endpoint picks the address; it must not also waive the trust boundary. A
+// forced public address or hostname without --tls used to be probed, and then
+// used, over plain HTTP, carrying the API key across the internet in cleartext.
+func TestForcedEndpointHonoursTheTrustBoundary(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		forceTLS bool
+		wantTLS  bool
+	}{
+		{"203.0.113.9:8080", false, true},      // public v4
+		{"[2001:db8::1]:8080", false, true},    // public v6
+		{"home.example.com:8080", false, true}, // hostname: could resolve anywhere
+		{"192.168.1.20:8080", false, false},    // private v4
+		{"127.0.0.1:8080", false, false},       // loopback
+		{"192.168.1.20:8080", true, true},      // --tls wins everywhere
+		{"127.0.0.1:8080", true, true},
+		{"203.0.113.9:8080", true, true},
+	}
+	for _, tc := range cases {
+		got := forcedCandidate(Options{ForceEndpoint: tc.endpoint, ForceTLS: tc.forceTLS})
+		if got.tls != tc.wantTLS {
+			t.Errorf("forced %s (ForceTLS=%v): tls = %v, want %v", tc.endpoint, tc.forceTLS, got.tls, tc.wantTLS)
+		}
+		if got.endpoint != tc.endpoint || got.delay != 0 {
+			t.Errorf("forced %s: candidate = %+v, want that endpoint with no delay", tc.endpoint, got)
+		}
 	}
 }
 

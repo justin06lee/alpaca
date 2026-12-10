@@ -24,7 +24,7 @@ import (
 func runAsk(args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca ask — one-shot question, answer printed to stdout
 
   alpaca ask "why is the sky blue?"
@@ -47,7 +47,7 @@ With nothing linked, ask uses the local daemon on its own.
 	model := fs.String("model", "", "")
 	system := fs.String("system", "", "")
 	temperature := fs.Float64("temperature", -1, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -102,13 +102,30 @@ With nothing linked, ask uses the local daemon on its own.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	err = c.Chat(ctx, req, func(ch client.Chunk) error {
+	return printReply(os.Stdout, func(onChunk func(client.Chunk) error) error {
+		return c.Chat(ctx, req, onChunk)
+	})
+}
+
+// printReply writes a streamed reply to w as it arrives, then ends the line.
+//
+// The newline is only owed when something was printed. A call that fails
+// before the first token used to leave a lone newline behind: an empty line
+// for whatever was reading the pipe, and a one-byte file after
+// `alpaca ask … > out.txt`. A reply that breaks off partway still has its
+// line ended, so the error that follows starts on its own.
+func printReply(w io.Writer, chat func(onChunk func(client.Chunk) error) error) error {
+	wrote := false
+	err := chat(func(ch client.Chunk) error {
 		if ch.Content != "" {
-			fmt.Print(ch.Content)
+			fmt.Fprint(w, ch.Content)
+			wrote = true
 		}
 		return nil
 	})
-	fmt.Println()
+	if wrote {
+		fmt.Fprintln(w)
+	}
 	return err
 }
 
@@ -140,7 +157,7 @@ func readPrompt(args []string) (string, error) {
 func runModels(args []string) error {
 	fs := flag.NewFlagSet("models", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca models — list models the target can run
 
   --local          list models installed in the local ollama daemon
@@ -154,7 +171,7 @@ With nothing linked, models uses the local daemon on its own.
 	local := fs.Bool("local", false, "")
 	ollamaURL := fs.String("ollama", "", "")
 	profileName := fs.String("profile", "", "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -188,14 +205,14 @@ With nothing linked, models uses the local daemon on its own.
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "MODEL\tPARAMS\tQUANT\tSIZE")
 	for _, m := range models {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, dash(m.ParameterSize), dash(m.Quantization), humanBytes(m.Size))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, dash(m.ParameterSize), dash(m.Quantization), client.HumanBytes(m.Size))
 	}
 	return w.Flush()
 }
 
 func runStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -206,51 +223,116 @@ func runStatus(args []string) error {
 		return err
 	}
 
-	remotes := 0
-	for _, name := range profiles.Names() {
-		profile := profiles.Entries[name]
-		if profile.Local {
-			// The block above already reported the daemon. Dialling this
-			// profile as if it were a linked server would look for a route
-			// it has never had.
-			continue
-		}
-		remotes++
-		marker := "  "
-		if name == profiles.Default {
-			marker = "* "
-		}
-		fmt.Printf("%s%s\n", marker, name)
-
-		ctx, cancel := contextWithTimeout(8 * time.Second)
-		c, err := client.Connect(ctx, profile, client.Options{})
-		if err != nil {
-			cancel()
-			fmt.Printf("    unreachable\n")
-			// The full route-by-route breakdown is long; indent it so the
-			// listing stays scannable.
-			for _, line := range strings.Split(err.Error(), "\n") {
-				fmt.Printf("    %s\n", strings.TrimSpace(line))
-			}
-			fmt.Println()
-			continue
-		}
-
-		fmt.Printf("    %s\n", c.Route().Describe())
-		if info, err := c.Info(ctx); err == nil {
-			fmt.Printf("    ollama %s · %d models · alpaca %s\n",
-				dash(info.Ollama.Version), info.Models, dash(info.Version))
-		}
-		_ = c.RememberRoute(profiles)
-		cancel()
-		fmt.Println()
-	}
-	if remotes == 0 {
+	if reportServers(os.Stdout, profiles, statusBudget, client.Options{}) == 0 {
 		fmt.Println("no remote servers linked.")
 		fmt.Println("Run `alpaca serve` on the machine with the model, then paste what it prints:")
 		fmt.Println("  alpaca link alpaca1:...")
 	}
 	return nil
+}
+
+// statusBudget is how long `alpaca status` gives each linked server to answer.
+const statusBudget = 8 * time.Second
+
+// serverStatus is what one linked server answered.
+type serverStatus struct {
+	name   string
+	client *client.Client // nil when the server is unreachable
+	info   *client.Info   // nil when it connected but would not describe itself
+	err    error
+}
+
+// reportServers prints the status of every linked server to w, in name order,
+// and returns how many there were.
+//
+// The servers are probed together, and each one's block is printed as soon as
+// it and every block before it is ready. A server that answers at once is on
+// screen at once, even while a later one is still running out its budget.
+func reportServers(w io.Writer, profiles *config.Profiles, budget time.Duration, opts client.Options) int {
+	var servers []*config.Profile
+	for _, name := range profiles.Names() {
+		profile := profiles.Entries[name]
+		if profile.Local {
+			// The local daemon is reported separately. Dialling this profile
+			// as if it were a linked server would look for a route it has
+			// never had.
+			continue
+		}
+		servers = append(servers, profile)
+	}
+
+	for _, pending := range probeServers(servers, budget, opts) {
+		status := <-pending
+		status.write(w, status.name == profiles.Default)
+		if status.client != nil {
+			// Deliberately here and not in the probe: this takes the on-disk
+			// lock, so it runs one server at a time. Later probes may still be
+			// in flight, which is safe because it writes only this server's
+			// entry and each probe was handed its own entry before it began.
+			_ = status.client.RememberRoute(profiles)
+		}
+	}
+	return len(servers)
+}
+
+// probeServers dials the servers all at once and returns one channel per
+// server, in the order given, each delivering that server's answer when it is
+// in.
+//
+// One after another, every unreachable server cost its whole budget before
+// the next was even tried: three of them made `alpaca status` take 24 seconds
+// to say so. Together they take as long as the slowest.
+//
+// The goroutines are given the profiles themselves, never the store they came
+// from, so nothing here reads the shared map while the caller is using it.
+func probeServers(servers []*config.Profile, budget time.Duration, opts client.Options) []<-chan serverStatus {
+	pending := make([]<-chan serverStatus, len(servers))
+	for i, profile := range servers {
+		// Buffered, so a probe never waits on the reader to finish.
+		answer := make(chan serverStatus, 1)
+		pending[i] = answer
+		go func() {
+			ctx, cancel := contextWithTimeout(budget)
+			defer cancel()
+
+			status := serverStatus{name: profile.Name}
+			status.client, status.err = client.Connect(ctx, profile, opts)
+			if status.err == nil {
+				// Best effort: a server that connects but will not describe
+				// itself is still reachable.
+				status.info, _ = status.client.Info(ctx)
+			}
+			answer <- status
+		}()
+	}
+	return pending
+}
+
+// write prints one server's entry in the status listing.
+func (s serverStatus) write(w io.Writer, isDefault bool) {
+	marker := "  "
+	if isDefault {
+		marker = "* "
+	}
+	fmt.Fprintf(w, "%s%s\n", marker, s.name)
+
+	if s.err != nil {
+		fmt.Fprintf(w, "    unreachable\n")
+		// The full route-by-route breakdown is long; indent it so the
+		// listing stays scannable.
+		for _, line := range strings.Split(s.err.Error(), "\n") {
+			fmt.Fprintf(w, "    %s\n", strings.TrimSpace(line))
+		}
+		fmt.Fprintln(w)
+		return
+	}
+
+	fmt.Fprintf(w, "    %s\n", s.client.Route().Describe())
+	if s.info != nil {
+		fmt.Fprintf(w, "    ollama %s · %d models · alpaca %s\n",
+			dash(s.info.Ollama.Version), s.info.Models, dash(s.info.Version))
+	}
+	fmt.Fprintln(w)
 }
 
 // printLocalOllama reports the daemon on the default port. A custom address
@@ -273,18 +355,20 @@ func runProfiles(args []string) error {
 		return listProfiles()
 	}
 
-	profiles, err := config.LoadProfiles()
-	if err != nil {
-		return err
-	}
-
 	switch args[0] {
+	case "help", "--help", "-help", "-h":
+		// profiles takes subcommands rather than flags, so there is no flag
+		// set to notice a request for help; without this it was answered with
+		// `unknown subcommand "--help"`.
+		profilesUsage(os.Stdout)
+		return errHelp
+
 	case "list":
 		return listProfiles()
 
 	case "remove", "rm":
 		if len(args) < 2 {
-			return errors.New("usage: alpaca profiles remove <name>")
+			return profilesMistake(os.Stderr, "profiles "+args[0]+" needs the name of the profile to remove")
 		}
 		if _, err := config.UpdateProfiles(func(p *config.Profiles) error {
 			if !p.Remove(args[1]) {
@@ -299,6 +383,10 @@ func runProfiles(args []string) error {
 
 	case "default":
 		if len(args) < 2 {
+			profiles, err := config.LoadProfiles()
+			if err != nil {
+				return err
+			}
 			fmt.Println(profiles.Default)
 			return nil
 		}
@@ -315,8 +403,33 @@ func runProfiles(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown subcommand %q (try list, remove, default)", args[0])
+		return profilesMistake(os.Stderr, fmt.Sprintf("unknown subcommand %q", args[0]))
 	}
+}
+
+// profilesMistake reports a misuse of `alpaca profiles` the way a bad flag is
+// reported everywhere else: what was wrong and then the usage, on w, with an
+// error that main turns into exit 2 without printing it a second time.
+//
+// It is for the command line being wrong. A name that is well-formed but
+// matches no profile is an ordinary failure and does not come through here.
+func profilesMistake(w io.Writer, message string) error {
+	fmt.Fprintf(w, "alpaca: %s\n\n", message)
+	profilesUsage(w)
+	return fmt.Errorf("%w: %s", errUsage, message)
+}
+
+func profilesUsage(w io.Writer) {
+	fmt.Fprint(w, strings.TrimLeft(`
+alpaca profiles — manage saved servers
+
+  alpaca profiles                 list them; * marks the default
+  alpaca profiles list            the same
+  alpaca profiles remove NAME     forget a server (also: rm)
+  alpaca profiles default         print the default server's name
+  alpaca profiles default NAME    make NAME the default
+
+`, "\n"))
 }
 
 func listProfiles() error {
@@ -351,7 +464,7 @@ func listProfiles() error {
 func runDiscover(args []string) error {
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
 	timeout := fs.Duration("timeout", 3*time.Second, "how long to scan")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -394,20 +507,4 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-func humanBytes(n int64) string {
-	if n <= 0 {
-		return "-"
-	}
-	const unit = 1000
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for n/div >= unit && exp < 3 {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGT"[exp])
 }

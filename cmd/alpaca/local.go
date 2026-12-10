@@ -159,7 +159,7 @@ func explainLocal(err error, implicit bool) error {
 	if err == nil || !implicit {
 		return err
 	}
-	return fmt.Errorf("%w\n\nNothing is linked yet either. To use a model on another machine, run `alpaca serve` there and `alpaca link` the connect string it prints.", err)
+	return fmt.Errorf("%w\n\nNothing is linked yet either. To use a model on another machine, run `alpaca serve` there and `alpaca link` the connect string it prints", err)
 }
 
 func warnNoModels(models []ollama.Model) {

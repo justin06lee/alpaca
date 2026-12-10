@@ -2,12 +2,10 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"sync"
 	"time"
 
@@ -50,15 +48,22 @@ func ProbeOllama(ctx context.Context, base string) (version string, models []oll
 	}
 	version, err = daemon.Version(ctx)
 	if err != nil {
-		return "", nil, fmt.Errorf("cannot reach ollama at %s.\n"+
-			"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n"+
-			"  (%v)", daemon.BaseURL(), err)
+		return "", nil, UnreachableOllama(daemon.BaseURL(), err)
 	}
 	models, err = daemon.Models(ctx)
 	if err != nil {
 		return version, nil, fmt.Errorf("connected to ollama but could not list models: %w", err)
 	}
 	return version, models, nil
+}
+
+// UnreachableOllama is the guidance for a daemon at baseURL that did not
+// answer, with err as the reason. It lives here so everything that checks for
+// the daemon, `alpaca serve` included, says the same thing.
+func UnreachableOllama(baseURL string, err error) error {
+	return fmt.Errorf("cannot reach ollama at %s.\n"+
+		"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n"+
+		"  (%v)", baseURL, err)
 }
 
 // NewLocal starts an in-process gateway pointed at a local Ollama daemon and
@@ -70,13 +75,15 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, _, err := ProbeOllama(ctx, opts.OllamaURL); err != nil {
-		return nil, nil, err
-	}
-
 	daemon, err := ollama.New(opts.OllamaURL)
 	if err != nil {
 		return nil, nil, err
+	}
+	// A version check is enough to know the daemon is there. Callers have
+	// already run ProbeOllama to report on it; fetching the whole model list
+	// again here only to discard it would delay every local start.
+	if _, err := daemon.Version(ctx); err != nil {
+		return nil, nil, UnreachableOllama(daemon.BaseURL(), err)
 	}
 	key, err := config.NewAPIKey()
 	if err != nil {
@@ -117,12 +124,9 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 		return nil, nil, fmt.Errorf("start local gateway: %w", err)
 	}
 	httpSrv := gateway.NewHTTPServer()
-	go func() {
-		if serveErr := httpSrv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			// Nothing is waiting on this goroutine. The next request the
-			// client makes surfaces the failure; a shutdown is not one.
-		}
-	}()
+	// Nothing is waiting on this goroutine. The next request the client makes
+	// surfaces a failure, and a shutdown is not one.
+	go func() { _ = httpSrv.Serve(ln) }()
 
 	var once sync.Once
 	stop := func() {

@@ -18,20 +18,21 @@ import (
 func runLink(args []string) error {
 	fs := flag.NewFlagSet("link", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca link — save a server so this machine can reach it
 
   alpaca link alpaca1:...      paste the string printed by `+"`alpaca serve`"+`
   alpaca link                  read the string from stdin
 
   --name NAME    store it under this name instead of the server's own
+                 (a server that is already linked keeps the name it has)
   --no-verify    skip the connection test
 
 `, "\n"))
 	}
 	name := fs.String("name", "", "")
 	noVerify := fs.Bool("no-verify", false, "")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -42,6 +43,9 @@ alpaca link — save a server so this machine can reach it
 
 	bundle, err := connect.Decode(raw)
 	if err != nil {
+		return err
+	}
+	if err := rejectReservedID(bundle.ID); err != nil {
 		return err
 	}
 
@@ -92,6 +96,9 @@ alpaca link — save a server so this machine can reach it
 		verb = "updated"
 	}
 	fmt.Printf("%s %q\n", verb, profile.Name)
+	if note := keptNameNote(existing, *name, profile.Name); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 
 	if *noVerify {
 		fmt.Println("run `alpaca chat` to start")
@@ -128,6 +135,36 @@ alpaca link — save a server so this machine can reach it
 	}
 
 	fmt.Println("\nrun `alpaca chat` to start")
+	return nil
+}
+
+// keptNameNote says so when --name was given for a server that is already
+// linked, or returns "" when there is nothing to say.
+//
+// Re-linking refreshes the key and addresses and leaves the name alone:
+// renaming would mean moving the profile's key in the map and the default
+// that may point at it. Dropping the flag without a word, though, looks like
+// it worked until the next command cannot find the name.
+func keptNameNote(existing bool, requested, current string) string {
+	if !existing || requested == "" || requested == current {
+		return ""
+	}
+	return fmt.Sprintf("note: this server is already linked as %q, so --name %q was not applied",
+		current, requested)
+}
+
+// rejectReservedID refuses a connect string claiming the local daemon's id.
+//
+// Linking matches an existing profile by id and updates it in place. A string
+// carrying the reserved id would therefore land on the local-daemon profile,
+// giving it a key and routes while it stayed flagged as local. `alpaca serve`
+// mints 12 hex characters and can never produce it, so such a string was made
+// by something else.
+func rejectReservedID(id string) error {
+	if id == localProfileID {
+		return fmt.Errorf("this connect string names the server %q, the id reserved for the ollama daemon "+
+			"on this machine — it was not produced by `alpaca serve`", id)
+	}
 	return nil
 }
 
