@@ -347,3 +347,53 @@ func TestFreshIdentityNoteDoesNotClaimAFirstRun(t *testing.T) {
 		t.Errorf("note = %q, want it to say the identity persists", freshIdentityNote)
 	}
 }
+
+// --port is checked with the other flags, before the daemon is probed or an
+// identity is written, not left for net.Listen to refuse later.
+func TestValidatePort(t *testing.T) {
+	for _, ok := range []int{0, 1, 80, 8080, 65535} {
+		if err := validatePort(ok); err != nil {
+			t.Errorf("validatePort(%d) = %v, want it accepted", ok, err)
+		}
+	}
+	for _, bad := range []int{-1, -8080, 65536, 70000, 1 << 20} {
+		err := validatePort(bad)
+		if err == nil {
+			t.Errorf("validatePort(%d) accepted a port that cannot exist", bad)
+			continue
+		}
+		for _, want := range []string{"--port", "0 to 65535", strconv.Itoa(bad)} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("validatePort(%d) = %v, missing %q", bad, err, want)
+			}
+		}
+	}
+}
+
+// The flag checks run before serve touches anything. The daemon address here
+// refuses connections, so a check that ran late would surface as "cannot
+// reach ollama" instead of naming the flag.
+func TestServeChecksItsFlagsBeforeStarting(t *testing.T) {
+	bin := buildAlpaca(t)
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--port", "70000"}, "alpaca: --port wants a number from 0 to 65535"},
+		{[]string{"--port", "-1"}, "alpaca: --port wants a number from 0 to 65535"},
+		{[]string{"--public", "example.com"}, "alpaca: --public wants HOST:PORT"},
+	} {
+		args := append([]string{"serve", "--ollama", "http://127.0.0.1:1"}, tc.args...)
+		code, stdout, stderr := runAlpaca(t, bin, args...)
+		if code != 1 {
+			t.Errorf("alpaca %v exited %d, want 1", args, code)
+		}
+		if !strings.Contains(stderr, tc.want) {
+			t.Errorf("alpaca %v: stderr = %q, want %q", args, stderr, tc.want)
+		}
+		if strings.Contains(stderr, "ollama") || stdout != "" {
+			t.Errorf("alpaca %v got as far as starting up:\nstdout: %s\nstderr: %s", args, stdout, stderr)
+		}
+	}
+}

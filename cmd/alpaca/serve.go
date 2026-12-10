@@ -89,6 +89,9 @@ alpaca serve — expose the local ollama daemon as a networked API
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
+	if err := validatePort(*port); err != nil {
+		return err
+	}
 	if err := validatePublic(*publicAddr); err != nil {
 		return err
 	}
@@ -414,6 +417,16 @@ func listenerPort(ln net.Listener, requested int) int {
 		return addr.Port
 	}
 	return requested
+}
+
+// validatePort checks --port before anything has been started. Out of range,
+// it was only caught by net.Listen, after ollama had been probed and the
+// identity loaded or minted, as "listen tcp: address 70000: invalid port".
+func validatePort(port int) error {
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("--port wants a number from 0 to 65535 (0 picks a free port), got %d", port)
+	}
+	return nil
 }
 
 // validatePublic checks --public before anything has been started.
