@@ -83,6 +83,39 @@ func TestFromEntryStripsControlCharacters(t *testing.T) {
 	if want := "deadbeef31m"; got.Fingerprint != want {
 		t.Errorf("fingerprint = %q, want %q", got.Fingerprint, want)
 	}
+
+	// Bidirectional controls are format characters, not control characters,
+	// but on a terminal they reorder what surrounds them: with an override in
+	// the right place, one name reads as another.
+	bidi := []rune{0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+	for _, r := range bidi {
+		entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{
+			"id=ab" + string(r) + "c",
+			"name=work" + string(r) + "shop",
+			"fp=de" + string(r) + "ad",
+		}}
+		entry.Instance = "ignored"
+
+		got := fromEntry(entry)
+		if got.ID != "abc" || got.Name != "workshop" || got.Fingerprint != "dead" {
+			t.Errorf("%U survived: id %+q, name %+q, fingerprint %+q", r, got.ID, got.Name, got.Fingerprint)
+		}
+	}
+	// With no name in TXT, the instance name is what gets shown.
+	fallback := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=abc"}}
+	fallback.Instance = "work\u202eshop"
+	if got := fromEntry(fallback); got.Name != "workshop" {
+		t.Errorf("instance name kept a bidi override: %+q", got.Name)
+	}
+
+	// The zero-width joiners sit in the same Unicode category, and names in
+	// several scripts are not spelled correctly without them.
+	for _, r := range []rune{0x200C, 0x200D} {
+		entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=abc", "name=a" + string(r) + "b"}}
+		if got, want := fromEntry(entry).Name, "a"+string(r)+"b"; got != want {
+			t.Errorf("%U was stripped from a name: got %+q, want %+q", r, got, want)
+		}
+	}
 }
 
 // With no name in TXT the instance name is shown instead, and it is just as

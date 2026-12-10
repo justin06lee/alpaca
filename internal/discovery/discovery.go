@@ -224,7 +224,7 @@ const (
 // draw a convincing line of fake output.
 func sanitize(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || isBidiControl(r) {
 			return -1
 		}
 		return r
@@ -233,6 +233,22 @@ func sanitize(s string, max int) string {
 		s = string(runes[:max])
 	}
 	return s
+}
+
+// isBidiControl reports whether r is one of Unicode's bidirectional controls:
+// the marks, embeddings, overrides, and isolates. They are format characters
+// rather than control characters, so unicode.IsControl lets them through, yet
+// on a terminal they reorder the text around them — enough to make one name
+// read as another. The rest of the format category stays: the zero-width
+// joiners in it are a legitimate part of names in several scripts.
+func isBidiControl(r rune) bool {
+	switch {
+	case r == '\u061C', r == '\u200E', r == '\u200F':
+		return true
+	case r >= '\u202A' && r <= '\u202E', r >= '\u2066' && r <= '\u2069':
+		return true
+	}
+	return false
 }
 
 // fromEntry converts an mDNS answer into a Result.
