@@ -191,6 +191,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+// statusClientClosedRequest is nginx's convention for a request the client
+// abandoned before any response was sent. It only ever appears in the log.
+const statusClientClosedRequest = 499
+
 // logRequests records completed requests at debug level, and slow or failed
 // ones more loudly.
 func (s *Server) logRequests(next http.Handler) http.Handler {
@@ -204,16 +208,23 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(rec, r)
 
+		status := rec.status
 		level := slog.LevelDebug
-		if rec.status >= 500 {
+		switch {
+		case !rec.wrote && r.Context().Err() != nil:
+			// The client left before anything was sent. No status ever went
+			// out, and the recorder's untouched default would log this as a
+			// 200 that never happened.
+			status = statusClientClosedRequest
+		case status >= 500:
 			level = slog.LevelError
-		} else if rec.status >= 400 {
+		case status >= 400:
 			level = slog.LevelWarn
 		}
 		s.log.Log(r.Context(), level, "request",
 			"method", r.Method,
 			"path", r.URL.Path,
-			"status", rec.status,
+			"status", status,
 			"remote", clientIP(r),
 			"duration", time.Since(start).Round(time.Millisecond),
 		)

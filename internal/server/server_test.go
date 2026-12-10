@@ -603,6 +603,77 @@ func TestClientHangingUpMidStreamIsNotAStreamFailure(t *testing.T) {
 	assertQuietDeparture(t, logs.waitForRequestLog(t))
 }
 
+// requestRecord picks the request's own record out of the log.
+func requestRecord(t *testing.T, log string) string {
+	t.Helper()
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "msg=request") {
+			return line
+		}
+	}
+	t.Fatalf("no request record in the log:\n%s", log)
+	return ""
+}
+
+// A handler that returns without writing leaves the recorder at its default,
+// so an abandoned request used to be logged as a 200 that was never sent.
+func TestRequestLogMarksAnAbandonedRequest(t *testing.T) {
+	t.Run("abandoned before any reply", func(t *testing.T) {
+		base, logs, reached := newStalledGateway(t, nil)
+		hangUpOnce(t, base, http.MethodGet, "/v1/models", "", reached)
+
+		record := requestRecord(t, logs.waitForRequestLog(t))
+		if !strings.Contains(record, "status=499") {
+			t.Errorf("record = %q, want status=499 (client closed request)", record)
+		}
+		if !strings.Contains(record, "level=DEBUG") {
+			t.Errorf("record = %q, want it at debug: the client leaving is not a fault", record)
+		}
+	})
+
+	// Once bytes have gone out, the status that was sent is the true one.
+	t.Run("abandoned mid-stream", func(t *testing.T) {
+		base, logs, _ := newStalledGateway(t, nil,
+			`{"message":{"role":"assistant","content":"partial"},"done":false}`)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions",
+			strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("chat request: %v", err)
+		}
+		defer resp.Body.Close()
+		// The gateway withholds its headers until the first token, so having
+		// a response at all means the 200 is already on the wire.
+		cancel()
+
+		record := requestRecord(t, logs.waitForRequestLog(t))
+		if !strings.Contains(record, "status=200") {
+			t.Errorf("record = %q, want the 200 that was actually sent", record)
+		}
+	})
+
+	// A client that is still there gets whatever status it was really sent.
+	t.Run("answered", func(t *testing.T) {
+		base, logs := newLoggedGateway(t, nil, streamingDaemon("hi"))
+
+		resp := do(t, http.MethodGet, base+"/v1/models", "", "")
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", resp.StatusCode)
+		}
+
+		record := requestRecord(t, logs.waitForRequestLog(t))
+		if !strings.Contains(record, "status=401") || !strings.Contains(record, "level=WARN") {
+			t.Errorf("record = %q, want the 401 logged as a warning", record)
+		}
+	})
+}
+
 // The quiet path is only for clients that left. With the client still there,
 // an upstream failure must stay as loud as it was.
 func TestGenuineUpstreamFailuresAreStillLogged(t *testing.T) {
