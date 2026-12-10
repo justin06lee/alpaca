@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -223,51 +224,107 @@ func runStatus(args []string) error {
 		return err
 	}
 
-	remotes := 0
-	for _, name := range profiles.Names() {
-		profile := profiles.Entries[name]
-		if profile.Local {
-			// The block above already reported the daemon. Dialling this
-			// profile as if it were a linked server would look for a route
-			// it has never had.
-			continue
-		}
-		remotes++
-		marker := "  "
-		if name == profiles.Default {
-			marker = "* "
-		}
-		fmt.Printf("%s%s\n", marker, name)
-
-		ctx, cancel := contextWithTimeout(8 * time.Second)
-		c, err := client.Connect(ctx, profile, client.Options{})
-		if err != nil {
-			cancel()
-			fmt.Printf("    unreachable\n")
-			// The full route-by-route breakdown is long; indent it so the
-			// listing stays scannable.
-			for _, line := range strings.Split(err.Error(), "\n") {
-				fmt.Printf("    %s\n", strings.TrimSpace(line))
-			}
-			fmt.Println()
-			continue
-		}
-
-		fmt.Printf("    %s\n", c.Route().Describe())
-		if info, err := c.Info(ctx); err == nil {
-			fmt.Printf("    ollama %s · %d models · alpaca %s\n",
-				dash(info.Ollama.Version), info.Models, dash(info.Version))
-		}
-		_ = c.RememberRoute(profiles)
-		cancel()
-		fmt.Println()
-	}
-	if remotes == 0 {
+	if reportServers(os.Stdout, profiles, statusBudget, client.Options{}) == 0 {
 		fmt.Println("no remote servers linked.")
 		fmt.Println("Run `alpaca serve` on the machine with the model, then paste what it prints:")
 		fmt.Println("  alpaca link alpaca1:...")
 	}
 	return nil
+}
+
+// statusBudget is how long `alpaca status` gives each linked server to answer.
+const statusBudget = 8 * time.Second
+
+// serverStatus is what one linked server answered. It is held until every
+// probe is in, so the listing can be printed in order.
+type serverStatus struct {
+	name   string
+	client *client.Client // nil when the server is unreachable
+	info   *client.Info   // nil when it connected but would not describe itself
+	err    error
+}
+
+// reportServers prints the status of every linked server to w, in name order,
+// and returns how many there were.
+func reportServers(w io.Writer, profiles *config.Profiles, budget time.Duration, opts client.Options) int {
+	var names []string
+	for _, name := range profiles.Names() {
+		if profiles.Entries[name].Local {
+			// The local daemon is reported separately. Dialling this profile
+			// as if it were a linked server would look for a route it has
+			// never had.
+			continue
+		}
+		names = append(names, name)
+	}
+
+	for _, status := range probeServers(profiles, names, budget, opts) {
+		status.write(w, status.name == profiles.Default)
+		if status.client != nil {
+			// Deliberately here and not in the probe: this updates the shared
+			// profiles and takes the on-disk lock, so it runs one server at a
+			// time, once nothing is probing any more.
+			_ = status.client.RememberRoute(profiles)
+		}
+	}
+	return len(names)
+}
+
+// probeServers dials the named profiles all at once and returns their answers
+// in the order the names were given.
+//
+// One after another, every unreachable server cost its whole budget before
+// the next was even tried: three of them made `alpaca status` take 24 seconds
+// to say so. Together they take as long as the slowest.
+func probeServers(profiles *config.Profiles, names []string, budget time.Duration, opts client.Options) []serverStatus {
+	statuses := make([]serverStatus, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := contextWithTimeout(budget)
+			defer cancel()
+
+			status := serverStatus{name: name}
+			status.client, status.err = client.Connect(ctx, profiles.Entries[name], opts)
+			if status.err == nil {
+				// Best effort: a server that connects but will not describe
+				// itself is still reachable.
+				status.info, _ = status.client.Info(ctx)
+			}
+			statuses[i] = status
+		}()
+	}
+	wg.Wait()
+	return statuses
+}
+
+// write prints one server's entry in the status listing.
+func (s serverStatus) write(w io.Writer, isDefault bool) {
+	marker := "  "
+	if isDefault {
+		marker = "* "
+	}
+	fmt.Fprintf(w, "%s%s\n", marker, s.name)
+
+	if s.err != nil {
+		fmt.Fprintf(w, "    unreachable\n")
+		// The full route-by-route breakdown is long; indent it so the
+		// listing stays scannable.
+		for _, line := range strings.Split(s.err.Error(), "\n") {
+			fmt.Fprintf(w, "    %s\n", strings.TrimSpace(line))
+		}
+		fmt.Fprintln(w)
+		return
+	}
+
+	fmt.Fprintf(w, "    %s\n", s.client.Route().Describe())
+	if s.info != nil {
+		fmt.Fprintf(w, "    ollama %s · %d models · alpaca %s\n",
+			dash(s.info.Ollama.Version), s.info.Models, dash(s.info.Version))
+	}
+	fmt.Fprintln(w)
 }
 
 // printLocalOllama reports the daemon on the default port. A custom address

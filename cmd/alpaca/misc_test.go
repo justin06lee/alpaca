@@ -3,8 +3,14 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
@@ -126,5 +132,150 @@ func TestPrintReplyOnlyEndsALineItStarted(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("a reply with no content wrote %q", out.String())
+	}
+}
+
+// statusGateway is the least a linked server must do for `alpaca status`:
+// identify itself and describe itself. onHealth, when set, runs before the
+// health reply.
+func statusGateway(t *testing.T, id string, onHealth func()) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if onHealth != nil {
+			onHealth()
+		}
+		fmt.Fprintf(w, `{"ok":true,"id":%q,"name":"fake","service":"alpaca"}`, id)
+	})
+	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"id":%q,"name":"fake","version":"1.0","models":3,"ollama":{"version":"0.32.5"}}`, id)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+// seedServers saves one profile per name, each with a single LAN hint, and
+// returns the store. The server id is the name.
+func seedServers(t *testing.T, endpoints map[string]string, def string) *config.Profiles {
+	t.Helper()
+	profiles, err := config.UpdateProfiles(func(p *config.Profiles) error {
+		for name, endpoint := range endpoints {
+			p.Add(&config.Profile{ID: name, Name: name, APIKey: "k", LAN: []string{endpoint}})
+		}
+		p.Default = def
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed profiles: %v", err)
+	}
+	return profiles
+}
+
+// Servers are probed together and still listed in name order, each with its
+// own answer, whichever of them happened to finish first.
+func TestReportServersKeepsNameOrder(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	alpha := statusGateway(t, "alpha", nil)
+	gamma := statusGateway(t, "gamma", nil)
+	profiles := seedServers(t, map[string]string{
+		"alpha": alpha,
+		"beta":  "127.0.0.1:1", // refused: nothing listens there
+		"gamma": gamma,
+	}, "gamma")
+	// The local daemon is reported elsewhere and is not a server to dial.
+	if _, _, err := ensureLocalProfile(); err != nil {
+		t.Fatalf("record the local profile: %v", err)
+	}
+	profiles, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+
+	var out bytes.Buffer
+	count := reportServers(&out, profiles, 5*time.Second, client.Options{SkipDiscovery: true})
+	if count != 3 {
+		t.Errorf("reported %d servers, want the 3 linked ones and not the local daemon", count)
+	}
+
+	want := "  alpha\n" +
+		"    " + alpha + " via hint (http, LATENCY)\n" +
+		"    ollama 0.32.5 · 3 models · alpaca 1.0\n" +
+		"\n" +
+		"  beta\n" +
+		"    unreachable\n" +
+		"    could not reach \"beta\" on any known route:\n" +
+		"    - 127.0.0.1:1 (hint): REASON\n" +
+		"    \n" +
+		"    Check that `alpaca serve` is running on the other machine. If it moved to a " +
+		"different network, re-run `alpaca link` there with a fresh connect string.\n" +
+		"\n" +
+		"* gamma\n" +
+		"    " + gamma + " via hint (http, LATENCY)\n" +
+		"    ollama 0.32.5 · 3 models · alpaca 1.0\n" +
+		"\n"
+	got := regexp.MustCompile(`\(http, [^)]*\)`).ReplaceAllString(out.String(), "(http, LATENCY)")
+	got = regexp.MustCompile(`\(hint\): .*`).ReplaceAllString(got, "(hint): REASON")
+	if got != want {
+		t.Errorf("status listing changed.\n--- got ---\n%s--- want ---\n%s", got, want)
+	}
+
+	// The winning routes are remembered, for the servers that had one.
+	reloaded, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	for name, endpoint := range map[string]string{"alpha": alpha, "beta": "", "gamma": gamma} {
+		if got := reloaded.Entries[name].LastGood; got != endpoint {
+			t.Errorf("%s: LastGood = %q, want %q", name, got, endpoint)
+		}
+	}
+}
+
+// Each server holds its health reply until all of them have been asked. Only
+// probing them at the same time gets any of them to answer: one after another,
+// the first would wait out its budget for a second probe that has not begun.
+func TestProbeServersDialsThemTogether(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	names := []string{"alpha", "beta", "gamma"}
+	var arrived sync.WaitGroup
+	arrived.Add(len(names))
+	everyone := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(everyone)
+	}()
+	giveUp := make(chan struct{})
+
+	endpoints := map[string]string{}
+	for _, name := range names {
+		var once sync.Once
+		endpoints[name] = statusGateway(t, name, func() {
+			once.Do(arrived.Done)
+			select {
+			case <-everyone:
+			case <-giveUp:
+			}
+		})
+	}
+	// Let a blocked handler go when the test ends, so a failure reports
+	// instead of hanging. Registered after the servers so it runs before
+	// their shutdown, which waits for handlers to return.
+	t.Cleanup(func() { close(giveUp) })
+	profiles := seedServers(t, endpoints, "alpha")
+
+	statuses := probeServers(profiles, names, 3*time.Second, client.Options{SkipDiscovery: true})
+	if len(statuses) != len(names) {
+		t.Fatalf("got %d statuses for %d servers", len(statuses), len(names))
+	}
+	for i, status := range statuses {
+		if status.name != names[i] {
+			t.Errorf("status %d is for %q, want %q: the order was not kept", i, status.name, names[i])
+		}
+		if status.err != nil {
+			t.Errorf("%s: %v\n(its probe did not overlap with the others)", status.name, status.err)
+		}
 	}
 }
