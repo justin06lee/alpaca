@@ -112,6 +112,27 @@ func TestConnectRejectsSomethingElseListening(t *testing.T) {
 	}
 }
 
+// The health reply comes from whatever answered at that address, before it has
+// proved anything, so it must not be able to make the client read without
+// bound. An oversized body is cut off and so fails to parse, however valid the
+// JSON would have been had it all been read.
+func TestProbeBoundsTheHealthBody(t *testing.T) {
+	padding := strings.Repeat("a", 4*maxHealthBody)
+	bloated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"pad":%q,"ok":true,"id":"server-1","service":"alpaca"}`, padding)
+	}))
+	defer bloated.Close()
+
+	prof := &config.Profile{ID: "server-1", Name: "test", APIKey: testKey}
+	_, err := probe(context.Background(), candidate{endpoint: hostPort(bloated.URL)}, prof)
+	if err == nil {
+		t.Fatal("probe read a health reply far past the cap")
+	}
+	if !strings.Contains(err.Error(), "not an alpaca server") {
+		t.Errorf("error = %v, want the reply rejected as not an alpaca server", err)
+	}
+}
+
 // LAN must win when both routes work — otherwise a machine in the same room is
 // reached by going out to the internet and back.
 func TestConnectPrefersLANOverPublic(t *testing.T) {

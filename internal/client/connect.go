@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -34,6 +35,9 @@ const publicDelay = 300 * time.Millisecond
 // probeTimeout bounds a single health check. Anything slower than this is not a
 // route worth using for interactive chat.
 const probeTimeout = 4 * time.Second
+
+// maxHealthBody caps how much of a health reply is read.
+const maxHealthBody = 64 << 10
 
 // Source labels how a working route was found, for display in the TUI.
 type Source string
@@ -342,7 +346,10 @@ func probe(ctx context.Context, c candidate, prof *config.Profile) (time.Duratio
 		ID      string `json:"id"`
 		Service string `json:"service"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+	// Whatever answered here has not proved it is alpaca yet, so it does not
+	// get to choose how much this reads. A real health reply is a few dozen
+	// bytes.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxHealthBody)).Decode(&health); err != nil {
 		return 0, fmt.Errorf("not an alpaca server: %w", err)
 	}
 	if health.Service != "alpaca" {
