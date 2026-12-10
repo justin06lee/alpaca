@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/justin06lee/alpaca/internal/config"
@@ -608,7 +609,13 @@ func shortenError(err error) string {
 		text = text[:idx] + " …"
 	}
 	if len(text) > 90 {
-		text = text[:90] + "…"
+		// Back up to the start of a character: a router's error text is not
+		// always ASCII, and half of one prints as garbage.
+		cut := 90
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "…"
 	}
 	return "unavailable: " + text
 }

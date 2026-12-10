@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/justin06lee/alpaca/internal/connect"
 )
@@ -120,6 +121,26 @@ func TestShortenErrorKeepsTheBannerReadable(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "unavailable: ") {
 		t.Errorf("shortened error lost its prefix: %q", got)
+	}
+
+	// Router and SOAP error text is not always ASCII. The cut used to land
+	// wherever byte 90 fell, which for these is the middle of a character.
+	for _, text := range []string{
+		strings.Repeat("é", 200),       // two bytes each
+		"x" + strings.Repeat("é", 200), // the same, shifted onto odd offsets
+		strings.Repeat("路由器", 60),      // three bytes each
+		"xx" + strings.Repeat("🦙", 60), // four bytes each
+	} {
+		got := shortenError(errors.New(text))
+		if !utf8.ValidString(got) {
+			t.Errorf("shortenError cut a character in half: %q", got)
+		}
+		if len(got) > 120 {
+			t.Errorf("shortened error is still %d bytes: %q", len(got), got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Errorf("shortened error does not show it was cut: %q", got)
+		}
 	}
 
 	multi := errors.New("first line\nsecond line")
