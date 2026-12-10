@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/libp2p/zeroconf/v2"
 )
@@ -159,9 +160,37 @@ func browse(ctx context.Context, onResult func(Result) bool) error {
 	return err
 }
 
+// Caps, in characters, on the text an answer may carry. Each is well above
+// anything alpaca itself advertises: an id is 12 hex digits, and a SHA-256
+// fingerprint is 64, or 95 written with colons.
+const (
+	maxNameLen        = 128
+	maxIDLen          = 64
+	maxFingerprintLen = 160
+)
+
+// sanitize makes a string from an mDNS answer safe to print, and bounded.
+//
+// Answers are unauthenticated: any device on the LAN can send one, and
+// `alpaca discover` prints these fields to a terminal. Left as they arrive,
+// an escape sequence in a name could clear the screen, retitle the window, or
+// draw a convincing line of fake output.
+func sanitize(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if runes := []rune(s); len(runes) > max {
+		s = string(runes[:max])
+	}
+	return s
+}
+
 // fromEntry converts an mDNS answer into a Result.
 func fromEntry(entry *zeroconf.ServiceEntry) Result {
-	r := Result{Name: entry.Instance}
+	r := Result{Name: sanitize(entry.Instance, maxNameLen)}
 	for _, txt := range entry.Text {
 		key, value, found := strings.Cut(txt, "=")
 		if !found {
@@ -169,11 +198,11 @@ func fromEntry(entry *zeroconf.ServiceEntry) Result {
 		}
 		switch key {
 		case keyID:
-			r.ID = value
+			r.ID = sanitize(value, maxIDLen)
 		case keyName:
-			r.Name = value
+			r.Name = sanitize(value, maxNameLen)
 		case keyFingerprint:
-			r.Fingerprint = value
+			r.Fingerprint = sanitize(value, maxFingerprintLen)
 		}
 	}
 

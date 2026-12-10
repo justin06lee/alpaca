@@ -3,8 +3,11 @@ package discovery
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/libp2p/zeroconf/v2"
 )
@@ -45,6 +48,79 @@ func TestFromEntryIgnoresForeignServices(t *testing.T) {
 	// No id means it is not an alpaca server; browse() drops these.
 	if got := fromEntry(entry); got.ID != "" {
 		t.Errorf("ID = %q, want empty for a non-alpaca service", got.ID)
+	}
+}
+
+// mDNS answers are unauthenticated, and `alpaca discover` prints these fields
+// to a terminal. Anyone on the LAN could otherwise clear the screen or draw a
+// convincing extra line of output.
+func TestFromEntryStripsControlCharacters(t *testing.T) {
+	entry := &zeroconf.ServiceEntry{
+		Port: 8080,
+		Text: []string{
+			"id=abc\x1b]0;retitled\x07123",
+			"name=box\x1b[2J\x1b[H\nother-box  deadbeef  (linked as \"home\")",
+			"fp=dead\r\nbeef\u009b31m\x00",
+		},
+	}
+	entry.Instance = "ignored"
+	entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
+
+	got := fromEntry(entry)
+
+	for field, value := range map[string]string{"id": got.ID, "name": got.Name, "fingerprint": got.Fingerprint} {
+		if strings.ContainsFunc(value, unicode.IsControl) {
+			t.Errorf("%s still carries control characters: %q", field, value)
+		}
+	}
+	// Only the control characters go; the rest is left for the user to see.
+	if want := `box[2J[Hother-box  deadbeef  (linked as "home")`; got.Name != want {
+		t.Errorf("name = %q, want %q", got.Name, want)
+	}
+	if want := "abc]0;retitled123"; got.ID != want {
+		t.Errorf("id = %q, want %q", got.ID, want)
+	}
+	if want := "deadbeef31m"; got.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", got.Fingerprint, want)
+	}
+}
+
+// With no name in TXT the instance name is shown instead, and it is just as
+// much the sender's to choose.
+func TestFromEntrySanitizesTheInstanceNameFallback(t *testing.T) {
+	entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=abc123"}}
+	entry.Instance = "work\x1b[31mshop\n"
+	entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
+
+	if got := fromEntry(entry); got.Name != "work[31mshop" {
+		t.Errorf("name = %q, want the instance name without control characters", got.Name)
+	}
+}
+
+func TestFromEntryCapsFieldLengths(t *testing.T) {
+	entry := &zeroconf.ServiceEntry{
+		Port: 8080,
+		Text: []string{
+			"id=" + strings.Repeat("a", 500),
+			"name=" + strings.Repeat("é", 500),
+			"fp=" + strings.Repeat("f", 500),
+		},
+	}
+	entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
+
+	got := fromEntry(entry)
+
+	if n := utf8.RuneCountInString(got.ID); n != maxIDLen {
+		t.Errorf("id is %d characters, want it capped at %d", n, maxIDLen)
+	}
+	if n := utf8.RuneCountInString(got.Name); n != maxNameLen {
+		t.Errorf("name is %d characters, want it capped at %d", n, maxNameLen)
+	}
+	if !utf8.ValidString(got.Name) {
+		t.Errorf("name was cut mid-character: %q", got.Name)
+	}
+	if n := utf8.RuneCountInString(got.Fingerprint); n != maxFingerprintLen {
+		t.Errorf("fingerprint is %d characters, want it capped at %d", n, maxFingerprintLen)
 	}
 }
 
