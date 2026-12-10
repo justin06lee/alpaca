@@ -67,7 +67,33 @@ func LoadProfiles() (*Profiles, error) {
 	if profiles.Entries == nil {
 		profiles.Entries = map[string]*Profile{}
 	}
+	profiles.repair()
 	return profiles, nil
+}
+
+// repair brings a freshly decoded store back to the invariants the rest of the
+// code relies on. profiles.json is meant to be edited by hand — adding a LAN
+// hint is a documented fix — so a slip there should cost the user nothing, not
+// a panic or a profile that quietly stops remembering its route.
+//
+// Nothing is written back here: the repaired form reaches disk with the next
+// ordinary save, and a read must stay a read.
+func (p *Profiles) repair() {
+	for name, prof := range p.Entries {
+		if prof == nil {
+			// `"box": null` decodes to a nil pointer that every caller would
+			// then dereference.
+			delete(p.Entries, name)
+			continue
+		}
+		// The map key is the name everything looks a profile up by; a "name"
+		// field that disagrees would make those lookups miss.
+		prof.Name = name
+	}
+	if _, ok := p.Entries[p.Default]; !ok && len(p.Entries) > 0 {
+		// Same successor Remove picks when the default goes away.
+		p.Default = p.Names()[0]
+	}
 }
 
 // Save persists the profile store as-is. Callers that read, mutate, and write
