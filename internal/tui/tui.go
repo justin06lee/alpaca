@@ -427,7 +427,37 @@ func (m *Model) handleModels(msg modelsMsg) tea.Cmd {
 	if len(m.models) == 0 {
 		return m.setStatus("no models installed — run `ollama pull llama3.2` on the server", true)
 	}
+	// The session can arrive with a model the server no longer has: the one
+	// remembered on the profile, --model, or a resumed chat's, deleted or
+	// renamed since. Say so now, rather than leaving it to a 404 on the first
+	// message. The choice of replacement stays with the user.
+	if !m.serverHasModel(m.sess.Model) {
+		return m.setStatus("model "+m.sess.Model+" is not on this server — ctrl+p to choose another", true)
+	}
 	return nil
+}
+
+// serverHasModel reports whether the server lists a model under this name,
+// reading names the way Ollama does.
+func (m *Model) serverHasModel(name string) bool {
+	want := modelRef(name)
+	for _, mod := range m.models {
+		if strings.EqualFold(modelRef(mod.ID), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// modelRef spells out the tag Ollama assumes when a model is named without
+// one, so "llama3.2" and the "llama3.2:latest" the server lists compare
+// equal. Only the last path segment can carry a tag — a colon earlier in the
+// name is a registry's port.
+func modelRef(name string) string {
+	if strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
+		return name
+	}
+	return name + ":latest"
 }
 
 // View renders the frame, remembers it for the selection machinery, and

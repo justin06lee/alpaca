@@ -505,6 +505,66 @@ func TestNewSessionCarriesModelAndSystem(t *testing.T) {
 	}
 }
 
+// A session can open with a model the server has since lost. Nothing said so
+// until the first message came back as a 404.
+func TestModelListFlagsAModelTheServerLacks(t *testing.T) {
+	listed := modelsMsg{models: []client.Model{
+		{ID: "llama3.2:latest"},
+		{ID: "qwen2.5:7b"},
+		{ID: "registry.example:5000/team/coder"},
+	}}
+
+	cases := []struct {
+		model   string
+		missing bool
+	}{
+		{"llama3.2:latest", false}, // exactly as listed
+		{"qwen2.5:7b", false},
+		{"llama3.2", false},        // Ollama reads no tag as :latest
+		{"LLAMA3.2:latest", false}, // and names without regard to case
+		{"registry.example:5000/team/coder:latest", false},
+		{"mistral:latest", true}, // deleted since it was remembered
+		{"qwen2.5", true},        // :latest is not the tag installed
+		{"llama3.2:1b", true},
+	}
+	for _, c := range cases {
+		t.Run(c.model, func(t *testing.T) {
+			m := newTestModel(t)
+			m.sess.Model = c.model
+
+			m.Update(listed)
+
+			if m.sess.Model != c.model {
+				t.Errorf("model switched to %q on its own", m.sess.Model)
+			}
+			flagged := m.statusErr && strings.Contains(m.status, "not on this server")
+			if flagged != c.missing {
+				t.Errorf("status = %q (err=%v), want missing=%v", m.status, m.statusErr, c.missing)
+			}
+			if c.missing && (!strings.Contains(m.status, c.model) || !strings.Contains(m.status, "ctrl+p")) {
+				t.Errorf("status = %q, want it to name the model and the way out", m.status)
+			}
+		})
+	}
+}
+
+// A new session adopts the server's first model, which is no cause for a
+// warning; an empty list keeps its own, more useful message.
+func TestModelListStaysQuietWhenThereIsNothingToFlag(t *testing.T) {
+	m := newTestModel(t)
+	m.sess.Model = ""
+	m.Update(modelsMsg{models: []client.Model{{ID: "qwen2.5:7b"}}})
+	if m.sess.Model != "qwen2.5:7b" || m.status != "" {
+		t.Errorf("model = %q, status = %q; want the first model adopted quietly", m.sess.Model, m.status)
+	}
+
+	m = newTestModel(t)
+	m.Update(modelsMsg{})
+	if !strings.Contains(m.status, "no models installed") {
+		t.Errorf("status = %q, want the empty-server message", m.status)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
