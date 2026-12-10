@@ -258,29 +258,67 @@ func mapUPnP(ctx context.Context, internalPort int) (*Mapping, error) {
 // discoverUPnP searches for every IGD service flavour in use. Routers implement
 // one of three depending on age and WAN type, and there is no way to know which
 // without asking for all of them.
+//
+// Each search is its own SSDP exchange that waits out the full response window
+// whether or not anything answers. Run one after another, a network with no
+// UPnP gateway cost three of those windows before `alpaca serve` could print
+// its banner; run together they cost one.
 func discoverUPnP(ctx context.Context) ([]upnpConn, error) {
-	var out []upnpConn
-
-	if clients, _, err := internetgateway2.NewWANIPConnection2ClientsCtx(ctx); err == nil {
-		for _, c := range clients {
-			out = append(out, c)
-		}
-	}
-	if clients, _, err := internetgateway2.NewWANIPConnection1ClientsCtx(ctx); err == nil {
-		for _, c := range clients {
-			out = append(out, c)
-		}
-	}
-	if clients, _, err := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx); err == nil {
-		for _, c := range clients {
-			out = append(out, c)
-		}
-	}
+	out := searchTogether(ctx,
+		func(ctx context.Context) []upnpConn {
+			clients, _, err := internetgateway2.NewWANIPConnection2ClientsCtx(ctx)
+			return asConns(clients, err)
+		},
+		func(ctx context.Context) []upnpConn {
+			clients, _, err := internetgateway2.NewWANIPConnection1ClientsCtx(ctx)
+			return asConns(clients, err)
+		},
+		func(ctx context.Context) []upnpConn {
+			clients, _, err := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx)
+			return asConns(clients, err)
+		},
+	)
 
 	if len(out) == 0 {
 		return nil, errors.New("no upnp gateway found (it may be disabled on the router)")
 	}
 	return out, nil
+}
+
+// asConns adapts one flavour's clients to the interface they share. A search
+// that failed simply found nothing: the other flavours may still answer.
+func asConns[T upnpConn](clients []T, err error) []upnpConn {
+	if err != nil {
+		return nil
+	}
+	conns := make([]upnpConn, 0, len(clients))
+	for _, c := range clients {
+		conns = append(conns, c)
+	}
+	return conns
+}
+
+// searchTogether runs the searches concurrently and returns what they found in
+// the order the searches were given, not the order they finished — the order
+// is the preference mapUPnP tries them in.
+func searchTogether(ctx context.Context, searches ...func(context.Context) []upnpConn) []upnpConn {
+	found := make([][]upnpConn, len(searches))
+
+	var wg sync.WaitGroup
+	for i, search := range searches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			found[i] = search(ctx)
+		}()
+	}
+	wg.Wait()
+
+	var out []upnpConn
+	for _, conns := range found {
+		out = append(out, conns...)
+	}
+	return out
 }
 
 func mapVia(ctx context.Context, conn upnpConn, internalPort int) (*Mapping, error) {
