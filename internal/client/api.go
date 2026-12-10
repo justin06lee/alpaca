@@ -127,18 +127,11 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 			break
 		}
 
-		// The gateway reports a failure that happened after the stream began
-		// as an error frame; surface it instead of treating it as content.
-		var maybeErr struct {
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(payload, &maybeErr) == nil && maybeErr.Error != nil {
-			return fmt.Errorf("server: %s", maybeErr.Error.Message)
-		}
-
+		// One decode per frame: this runs for every token of every reply. The
+		// error member is kept raw so that only a frame which actually carries
+		// one pays for a second look.
 		var frame struct {
+			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Delta struct {
 					Content string `json:"content"`
@@ -151,7 +144,21 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 				Detail string `json:"detail"`
 			} `json:"alpaca"`
 		}
-		if err := json.Unmarshal(payload, &frame); err != nil {
+		err := json.Unmarshal(payload, &frame)
+
+		// The gateway reports a failure that happened after the stream began
+		// as an error frame; surface it instead of treating it as content. It
+		// is checked ahead of the decode error so a frame that is an error
+		// with something else malformed beside it still reads as the error.
+		if len(frame.Error) > 0 {
+			var failure *struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(frame.Error, &failure) == nil && failure != nil {
+				return fmt.Errorf("server: %s", failure.Message)
+			}
+		}
+		if err != nil {
 			return fmt.Errorf("unreadable stream frame: %w", err)
 		}
 

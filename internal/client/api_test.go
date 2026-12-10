@@ -210,3 +210,54 @@ func TestRouteDescribeIsReadable(t *testing.T) {
 		t.Errorf("Describe() = %q, want it to mention tls", secure.Describe())
 	}
 }
+
+// collectSSE runs parseSSE over a literal stream and returns the content it
+// produced alongside the error.
+func collectSSE(stream string) (string, error) {
+	var text strings.Builder
+	err := parseSSE(context.Background(), strings.NewReader(stream), func(ch Chunk) error {
+		text.WriteString(ch.Content)
+		return nil
+	})
+	return text.String(), err
+}
+
+// Each frame is decoded once, and the outcome for every shape of frame is
+// pinned here: an error frame is the server's message, a frame that does not
+// parse is unreadable, and an "error" member that is not an error object is
+// not mistaken for one.
+func TestParseSSEFrameOutcomes(t *testing.T) {
+	const content = `data: {"choices":[{"delta":{"content":"ok"}}]}` + "\n\n"
+	const done = "data: [DONE]\n\n"
+
+	cases := []struct {
+		name    string
+		frame   string
+		wantErr string // substring; empty means the stream completes
+	}{
+		{"error frame", `{"error":{"message":"gpu ran out of memory"}}`, "server: gpu ran out of memory"},
+		{"error frame with other members", `{"error":{"message":"boom","type":"x"},"choices":[]}`, "server: boom"},
+		{"error beside a malformed member", `{"error":{"message":"boom"},"choices":"oops"}`, "server: boom"},
+		{"error after a malformed member", `{"choices":"oops","error":{"message":"boom"}}`, "server: boom"},
+		{"not json", `{"choices":[`, "unreadable stream frame"},
+		{"wrong shape", `{"choices":"oops"}`, "unreadable stream frame"},
+		{"null error", `{"error":null,"choices":[{"delta":{"content":"ok"}}]}`, ""},
+		{"error is not an object", `{"error":"boom"}`, ""},
+		{"error message is not a string", `{"error":{"message":7}}`, ""},
+	}
+	for _, tc := range cases {
+		text, err := collectSSE(content + "data: " + tc.frame + "\n\n" + done)
+		if tc.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: error = %v, want the stream to complete", tc.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: error = %v, want %q", tc.name, err, tc.wantErr)
+		}
+		if text != "ok" {
+			t.Errorf("%s: content before the bad frame = %q, want it delivered", tc.name, text)
+		}
+	}
+}
