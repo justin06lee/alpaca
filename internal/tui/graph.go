@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -213,14 +214,30 @@ func (m *Model) summarizeNext() tea.Cmd {
 	}
 }
 
+// summaryClip is how much of a message the graphing model is shown, in bytes.
+const summaryClip = 6000
+
+// clipForSummary cuts a long message down to its head: that is where its
+// point lives, and a summary prompt does not deserve a 100k-token context.
+//
+// The cut backs up to a character boundary. Slicing at a fixed byte offset
+// can land inside a multi-byte character, and the request would then carry
+// invalid UTF-8 — which JSON encoding turns into U+FFFD for the model to
+// puzzle over.
+func clipForSummary(content string) string {
+	if len(content) <= summaryClip {
+		return content
+	}
+	cut := summaryClip
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return content[:cut] + "…"
+}
+
 // summarize asks the graphing model for a one-line compression of a message.
 func summarize(ctx context.Context, c *client.Client, model, role, content string) (string, error) {
-	// Long messages are clipped: the head of a message is where its point
-	// lives, and a summary prompt does not deserve a 100k-token context.
-	const clip = 6000
-	if len(content) > clip {
-		content = content[:clip] + "…"
-	}
+	content = clipForSummary(content)
 
 	who := "the user"
 	if role == client.RoleAssistant {

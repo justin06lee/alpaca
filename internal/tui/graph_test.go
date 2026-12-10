@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -141,5 +142,39 @@ func TestFirstSentenceLineTidiesModelOutput(t *testing.T) {
 	got := firstSentenceLine("\n\n\"Asks about baking bread.\"\nExtra commentary.")
 	if got != "Asks about baking bread." {
 		t.Errorf("firstSentenceLine = %q", got)
+	}
+}
+
+// The clip must not cut a character in half: a byte offset that lands inside
+// one leaves invalid UTF-8 at the end of the request.
+func TestClipForSummaryCutsOnACharacterBoundary(t *testing.T) {
+	// One byte of ASCII, then three-byte characters, so the limit falls
+	// mid-character.
+	long := "a" + strings.Repeat("語", summaryClip)
+	got := clipForSummary(long)
+
+	if !utf8.ValidString(got) {
+		t.Fatalf("clip split a character: ends %q", got[len(got)-8:])
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Errorf("clipped text is not marked as clipped: ends %q", got[len(got)-8:])
+	}
+	head := strings.TrimSuffix(got, "…")
+	if !strings.HasPrefix(long, head) {
+		t.Error("clip changed the text it kept")
+	}
+	if len(head) > summaryClip || len(head) < summaryClip-utf8.UTFMax {
+		t.Errorf("kept %d bytes, want just under the %d-byte limit", len(head), summaryClip)
+	}
+
+	// Anything that fits goes through untouched, to the byte.
+	for _, short := range []string{"", "a short message", strings.Repeat("x", summaryClip), strings.Repeat("語", summaryClip/3)} {
+		if clipForSummary(short) != short {
+			t.Errorf("a %d-byte message was clipped", len(short))
+		}
+	}
+	// ASCII over the limit is cut exactly at it, as before.
+	if got := clipForSummary(strings.Repeat("x", summaryClip+50)); got != strings.Repeat("x", summaryClip)+"…" {
+		t.Errorf("ASCII clip kept %d bytes, want %d", len(got)-len("…"), summaryClip)
 	}
 }
