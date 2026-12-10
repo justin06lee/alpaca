@@ -40,6 +40,9 @@ type (
 	}
 
 	searchDoneMsg struct {
+		// session is the chat the search was run from. The results belong in
+		// that conversation and no other, and a search can outlast it.
+		session string
 		query   string
 		results []client.SearchResult
 		err     error
