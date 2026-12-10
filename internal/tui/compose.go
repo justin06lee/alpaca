@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"math/rand"
 	"strings"
 	"time"
@@ -107,8 +108,13 @@ func easeOutCubic(t float64) float64 {
 	return 1 - inv*inv*inv
 }
 
+// lerpInt is the whole-number point t of the way from one value to another,
+// rounded to nearest. Floor rather than a bare conversion: int() truncates
+// toward zero, which rounds a journey toward smaller values short by one — so
+// a composer travelling up to its dock, as it does on a short terminal, spent
+// the end of the slide a row low, on top of the status bar.
 func lerpInt(from, to int, t float64) int {
-	return from + int(float64(to-from)*t+0.5)
+	return from + int(math.Floor(float64(to-from)*t+0.5))
 }
 
 // slide is how far the composer has travelled: 0 in the middle of an empty
@@ -310,6 +316,19 @@ func clampInt(v, lo, hi int) int {
 // is still travelling down from the middle of the screen.
 func (m *Model) chatView() string {
 	slide := m.slide()
+
+	// Where the welcome screen had the composer only matters while the box is
+	// still on its way down from there, and it is worked out first for a
+	// reason: finding that row means rendering the whole welcome block, narrow
+	// composer included, and rendering a composer resizes the textarea to fit
+	// it. Done after the real one — as it was, on every frame — it left the
+	// textarea wrapped for a box that was not on screen, and every key between
+	// frames moved the cursor through line breaks nobody could see.
+	centred := 0
+	if m.sliding {
+		centred = m.welcomeComposerTop()
+	}
+
 	block := m.renderComposer(m.composerWidth(slide))
 	// Centred while it travels — matching where the welcome screen drew it —
 	// which settles to exactly the pane padding once the box is at full width.
@@ -319,9 +338,11 @@ func (m *Model) chatView() string {
 	// The composer starts where the welcome screen left it and ends one row
 	// above the status bar. The ease is monotone, so it brakes into the dock
 	// and stops there; the clamp only guards tiny terminals.
-	docked := m.height - 1 - len(composer)
-	centred := m.welcomeComposerTop()
-	top := clampInt(lerpInt(centred, docked, slide), headerHeight, m.height-len(composer))
+	top := m.height - 1 - len(composer)
+	if m.sliding {
+		top = lerpInt(centred, top, slide)
+	}
+	top = clampInt(top, headerHeight, m.height-len(composer))
 
 	// The transcript fills whatever room is left above, minus one blank row so
 	// the composer never sits flush against the last line of the conversation.

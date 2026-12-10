@@ -46,15 +46,25 @@ func Connected(c *client.Client) Connector {
 
 // Model is the Bubble Tea model for the chat interface.
 type Model struct {
-	connect     Connector
-	connectErr  error
+	connect    Connector
+	connectErr error
+	// exitSaveErr is the failure of the last save, the one made while
+	// quitting. Every other failed save lands on the status bar; this one
+	// happens as the status bar is going away, so it is kept for Err.
+	exitSaveErr error
 	client      *client.Client
 	store       *session.Store
 	profiles    *config.Profiles
 	profileName string
 
-	sess   *session.Session
-	models []client.Model
+	sess *session.Session
+	// convEpoch counts the conversations this run has had on screen: it moves
+	// on whenever the session is replaced or emptied. Work that finishes later
+	// — a web search, for one — carries the epoch it started in, and is
+	// dropped if the conversation it was for is no longer the one open. The
+	// session ID cannot do this job: /clear empties a chat and keeps its ID.
+	convEpoch int
+	models    []client.Model
 	// rendered caches formatted messages so a repaint during streaming does
 	// not re-run the markdown parser over the whole history.
 	rendered []string
@@ -103,6 +113,14 @@ type Model struct {
 	graphBusy  bool
 	graphDone  int
 	graphTotal int
+	// graphModel is the graphing model chosen during this run. The profile
+	// is where the choice is remembered; this is what honours it when the
+	// profile has no entry to remember it on.
+	graphModel string
+	// graphGen numbers the summarization chains. It moves on whenever one
+	// starts or the graph closes, so an answer still in flight from an
+	// earlier chain cannot continue it alongside the current one.
+	graphGen int
 
 	// blockSeq numbers code blocks as the transcript renders; copiedBlock is
 	// the one whose control reads "copied!" until the flash expires, and
@@ -132,7 +150,15 @@ type Model struct {
 	thinkingStep int
 
 	streaming bool
-	streamBuf string
+	// streamGen numbers the replies. Every event carries the generation of
+	// the stream it came from, and ending a stream retires its number — so
+	// the tail of a reply that was settled or discarded cannot be mistaken
+	// for part of the next one, or committed to whichever chat is open when
+	// it finally arrives.
+	streamGen int
+	// streamStopped records that the user asked for the reply to stop.
+	streamStopped bool
+	streamBuf     string
 	// streamNotes records what the gateway did mid-turn, e.g. a web search.
 	streamNotes  []string
 	streamErr    error
@@ -199,9 +225,17 @@ func (m *Model) Init() tea.Cmd {
 	return tea.Batch(textarea.Blink, splashTick(), connectCmd(m.connect))
 }
 
-// Err reports a failure that ended the session, so the command line can print
-// it properly instead of the interface swallowing it.
-func (m *Model) Err() error { return m.connectErr }
+// Err reports what the interface could not say for itself, so the command
+// line can print it once the screen is gone: a connection failure that ended
+// the session before it began, or a chat that could not be saved on the way
+// out. The connection failure is reported when there are both — it is the
+// reason the session ended, and nothing was said in a chat that never opened.
+func (m *Model) Err() error {
+	if m.connectErr != nil {
+		return m.connectErr
+	}
+	return m.exitSaveErr
+}
 
 // splashTotal is how many ticks the opening runs for: long enough to draw every
 // row, and never shorter than the minimum the image stays up for.
@@ -246,9 +280,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleGraphSum(msg)
 
 	case streamEvent:
+		// Not re-armed when it is stale: the stream it came from has been
+		// put away, and nothing should keep reading it.
+		if !m.ownsStream(msg.gen) {
+			return m, nil
+		}
 		return m, m.handleStreamEvent(msg)
 
 	case streamClosedMsg:
+		if !m.ownsStream(msg.gen) {
+			return m, nil
+		}
 		return m, m.finishStream()
 
 	case connectedMsg:
@@ -411,7 +453,37 @@ func (m *Model) handleModels(msg modelsMsg) tea.Cmd {
 	if len(m.models) == 0 {
 		return m.setStatus("no models installed — run `ollama pull llama3.2` on the server", true)
 	}
+	// The session can arrive with a model the server no longer has: the one
+	// remembered on the profile, --model, or a resumed chat's, deleted or
+	// renamed since. Say so now, rather than leaving it to a 404 on the first
+	// message. The choice of replacement stays with the user.
+	if !m.serverHasModel(m.sess.Model) {
+		return m.setStatus("model "+m.sess.Model+" is not on this server — ctrl+p to choose another", true)
+	}
 	return nil
+}
+
+// serverHasModel reports whether the server lists a model under this name,
+// reading names the way Ollama does.
+func (m *Model) serverHasModel(name string) bool {
+	want := modelRef(name)
+	for _, mod := range m.models {
+		if strings.EqualFold(modelRef(mod.ID), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// modelRef spells out the tag Ollama assumes when a model is named without
+// one, so "llama3.2" and the "llama3.2:latest" the server lists compare
+// equal. Only the last path segment can carry a tag — a colon earlier in the
+// name is a registry's port.
+func modelRef(name string) string {
+	if strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
+		return name
+	}
+	return name + ":latest"
 }
 
 // View renders the frame, remembers it for the selection machinery, and
@@ -470,6 +542,38 @@ func (m *Model) persist() tea.Cmd {
 		return m.setStatus("could not save session: "+err.Error(), true)
 	}
 	return nil
+}
+
+// statusAfterSave reports the routine outcome of an action that also saved the
+// session — unless the save failed. persist has by then put the failure on the
+// status bar, and a cheerful "new chat" or "model: …" set straight after
+// replaced it before it was ever painted: history was being lost with nothing
+// on screen to say so, which is the one thing persist exists to prevent.
+func (m *Model) statusAfterSave(saveCmd tea.Cmd, text string) tea.Cmd {
+	if saveCmd != nil {
+		return saveCmd
+	}
+	return m.setStatus(text, false)
+}
+
+// rememberSystem records the system prompt on the profile, so the next chat
+// with this server starts with it — and so clearing it sticks. The profile
+// has always had the field and new sessions have always been seeded from it;
+// nothing wrote it. A profile with no entry (the offline demo) has nowhere to
+// keep one.
+func (m *Model) rememberSystem() {
+	prof, ok := m.profiles.Entries[m.profileName]
+	if !ok || prof.System == m.sess.System {
+		return
+	}
+	system := m.sess.System
+	prof.System = system
+	_, _ = config.UpdateProfiles(func(p *config.Profiles) error {
+		if entry, ok := p.Entries[m.profileName]; ok {
+			entry.System = system
+		}
+		return nil
+	})
 }
 
 // rememberModel records the model choice on the profile so the next launch

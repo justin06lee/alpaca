@@ -77,9 +77,12 @@ func (s *Session) EnsureTree() {
 // spelling of Messages, index for index.
 func (s *Session) path() []string {
 	var rev []string
-	for id := s.Head; id != ""; {
-		node, ok := s.Tree[id]
-		if !ok {
+	// A path can never be longer than the tree it runs through, so the walk
+	// stops there: on a damaged file whose parent links form a cycle it would
+	// otherwise never end.
+	for id := s.Head; id != "" && len(rev) < len(s.Tree); {
+		node := s.Tree[id]
+		if node == nil {
 			break
 		}
 		rev = append(rev, id)
@@ -90,6 +93,86 @@ func (s *Session) path() []string {
 		rev[i], rev[j] = rev[j], rev[i]
 	}
 	return rev
+}
+
+// repair makes a session read from disk agree with itself.
+//
+// A session file is plain JSON, there to be grepped, synced, and edited — so
+// it can arrive hand-edited, half-merged by a sync tool, or with its messages
+// changed and its tree left behind. Everything in this file trusts the tree:
+// that the active path lines up with Messages index for index, that every ID
+// names a node, that parent links end at a root. A file that breaks any of
+// that used to panic or hang the interface on the first retry or branch
+// switch.
+//
+// Messages is what the user sees, so it is the source of truth: a tree that
+// does not describe it is dropped, and EnsureTree rebuilds a single chain from
+// Messages on first use. The branches of a damaged tree are lost, which is the
+// price of not guessing. A tree that is sound is left exactly as it was.
+func (s *Session) repair() {
+	for id, node := range s.Tree {
+		if node == nil {
+			delete(s.Tree, id)
+		}
+	}
+	if len(s.Tree) > 0 && s.treeSound() {
+		return
+	}
+	s.Tree = nil
+	s.Roots = nil
+	s.RootSel = ""
+	s.Head = ""
+}
+
+// treeSound reports whether the tree is one the rest of this file can walk
+// without checking its footing: a forest hanging off Roots in which every
+// link is mutual, with Head inside it and the active path spelling Messages.
+func (s *Session) treeSound() bool {
+	for id, node := range s.Tree {
+		if node.ID != id {
+			return false
+		}
+	}
+
+	// Walk down from the roots, insisting that each child names the parent
+	// that lists it. Visiting a node twice means a cycle or a node claimed by
+	// two parents; either way the walks elsewhere would not terminate.
+	seen := make(map[string]bool, len(s.Tree))
+	stack := make([]string, 0, len(s.Roots))
+	for _, id := range s.Roots {
+		node, ok := s.Tree[id]
+		if !ok || node.Parent != "" || seen[id] {
+			return false
+		}
+		seen[id] = true
+		stack = append(stack, id)
+	}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, child := range s.Tree[id].Children {
+			node, ok := s.Tree[child]
+			if !ok || node.Parent != id || seen[child] {
+				return false
+			}
+			seen[child] = true
+			stack = append(stack, child)
+		}
+	}
+	if s.Head != "" && !seen[s.Head] {
+		return false
+	}
+
+	ids := s.path()
+	if len(ids) != len(s.Messages) {
+		return false
+	}
+	for i, id := range ids {
+		if s.Tree[id].Msg != s.Messages[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // siblings is the variant set a node belongs to: its parent's children, or the

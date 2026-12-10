@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -116,6 +118,33 @@ func TestBigPasteBecomesAChip(t *testing.T) {
 	box := ansi.Strip(m.renderComposer(90))
 	if !strings.Contains(box, "42 lines pasted") {
 		t.Errorf("composer does not show the chip:\n%s", box)
+	}
+}
+
+// The paste limit counts characters. Counted in bytes, a paragraph of CJK
+// text — three bytes a character — was staged as a chip at a third of the
+// length the limit names.
+func TestPasteLimitCountsCharactersNotBytes(t *testing.T) {
+	m := readyModel(t)
+
+	short := strings.Repeat("語", 150) // 450 bytes, well under 400 characters
+	m.Update(pasteKey(short))
+	if len(m.attachments) != 0 {
+		t.Fatalf("a %d-character paste was staged as a chip", 150)
+	}
+	if m.input.Value() != short {
+		t.Errorf("composer holds %d characters, want the 150 pasted", len([]rune(m.input.Value())))
+	}
+
+	// Past the limit it is a chip, and the chip counts the same way.
+	m.input.Reset()
+	long := strings.Repeat("語", pasteCharLimit+1)
+	m.Update(pasteKey(long))
+	if len(m.attachments) != 1 {
+		t.Fatalf("%d attachments after a %d-character paste, want 1", len(m.attachments), pasteCharLimit+1)
+	}
+	if got, want := m.attachments[0].label(0), "[#1 · 401 chars pasted]"; got != want {
+		t.Errorf("chip label = %q, want %q", got, want)
 	}
 }
 
@@ -303,6 +332,81 @@ func TestImagePopupRendersBlocks(t *testing.T) {
 	// The swatch is red on top, blue below: both must survive the averaging.
 	if !strings.Contains(view, "255;0;0") {
 		t.Errorf("top half lost its colour")
+	}
+}
+
+// writeHeaderOnlyPNG writes a PNG that is nothing but a header claiming the
+// given dimensions — all it takes to make a decoder reach for that much
+// memory.
+func writeHeaderOnlyPNG(t *testing.T, dir string, width, height uint32) string {
+	t.Helper()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], width)
+	binary.BigEndian.PutUint32(ihdr[4:], height)
+	ihdr[8], ihdr[9] = 8, 6 // 8 bits a channel, RGBA
+
+	chunk := append([]byte("IHDR"), ihdr...)
+	file := []byte("\x89PNG\r\n\x1a\n")
+	file = binary.BigEndian.AppendUint32(file, uint32(len(ihdr)))
+	file = append(file, chunk...)
+	file = binary.BigEndian.AppendUint32(file, crc32.ChecksumIEEE(chunk))
+
+	path := filepath.Join(dir, "enormous.png")
+	if err := os.WriteFile(path, file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// An image whose header claims hundreds of megapixels can still be attached —
+// reading the header costs nothing — but opening its chip must not decode it:
+// that happens inside View, and would ask for gigabytes.
+func TestEnormousImageIsAttachedButNotDecoded(t *testing.T) {
+	m := readyModel(t)
+	m.Update(pasteKey(writeHeaderOnlyPNG(t, t.TempDir(), 30000, 30000)))
+
+	if len(m.attachments) != 1 || m.attachments[0].kind != attachImage {
+		t.Fatalf("attachments = %+v, want the image staged as a chip", m.attachments)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	view := stripANSI(m.View())
+
+	if !strings.Contains(view, "too large to preview") {
+		t.Errorf("popup tried to decode a 900-megapixel image:\n%s", view)
+	}
+	if !strings.Contains(view, "30000×30000") || !strings.Contains(view, "o open full-res") {
+		t.Errorf("popup lost its title or the way to open the image:\n%s", view)
+	}
+	if m.attachments[0].preview != "" {
+		t.Error("a preview was cached for an image that was never decoded")
+	}
+}
+
+// The budget is checked on the dimensions alone, so nothing is opened, and
+// without overflowing where int is 32 bits.
+func TestPreviewBudget(t *testing.T) {
+	for _, c := range []struct {
+		w, h int
+		over bool
+	}{
+		{8, 8, false},
+		{7680, 4320, false}, // an 8K screenshot
+		{8000, 8000, false}, // exactly on the budget
+		{8001, 8000, true},
+		{30000, 30000, true},
+		{1 << 30, 1 << 30, true}, // would wrap a 32-bit product to zero
+	} {
+		if got := tooLargeToPreview(c.w, c.h); got != c.over {
+			t.Errorf("tooLargeToPreview(%d, %d) = %v, want %v", c.w, c.h, got, c.over)
+		}
+	}
+
+	m := readyModel(t)
+	gone := attachment{kind: attachImage, content: "/no/such/file.png", name: "file.png", imgW: 30000, imgH: 30000}
+	if got := stripANSI(m.imagePreview(&gone, 80, 20)); !strings.Contains(got, "too large to preview") {
+		t.Errorf("imagePreview = %q, want the size refusal before any file access", got)
 	}
 }
 

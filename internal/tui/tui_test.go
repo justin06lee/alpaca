@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -218,6 +220,87 @@ func TestSlashSystemSetsAndClears(t *testing.T) {
 	}
 }
 
+// Counts shown to the user as characters are characters, not UTF-8 bytes.
+func TestStatusCountsCharactersNotBytes(t *testing.T) {
+	m := newTestModel(t)
+
+	m.runSlash("/system Réponds en français.") // 20 characters, 22 bytes
+	if !strings.Contains(m.status, "(20 chars)") {
+		t.Errorf("status = %q, want the prompt's 20 characters", m.status)
+	}
+
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "日本語です"}) // 5 characters, 15 bytes
+	m.copyLastReply()
+	if m.status != "copied 5 characters" {
+		t.Errorf("status = %q, want %q", m.status, "copied 5 characters")
+	}
+	if got := testClip.last(); got != "日本語です" {
+		t.Errorf("clipboard holds %q, want the reply", got)
+	}
+}
+
+// The profile documents its System field as the user's last choice for the
+// server, and every new session is seeded from it — but /system never wrote
+// it, so the prompt was gone at the next launch.
+func TestSlashSystemIsRememberedOnTheProfile(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	// A profile that is really on disk, the way a linked server's is.
+	profiles, err := config.UpdateProfiles(func(p *config.Profiles) error {
+		p.Add(&config.Profile{ID: "id", Name: "test", APIKey: "k"})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateProfiles: %v", err)
+	}
+	store, err := session.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	m := New(Connected(nil), store, profiles, "test", session.New("llama3.2:latest", "test"))
+
+	saved := func() string {
+		t.Helper()
+		onDisk, err := config.LoadProfiles()
+		if err != nil {
+			t.Fatalf("LoadProfiles: %v", err)
+		}
+		entry, ok := onDisk.Entries["test"]
+		if !ok {
+			t.Fatal("the profile vanished from disk")
+		}
+		return entry.System
+	}
+
+	m.runSlash("/system You are a pirate.")
+	if got := saved(); got != "You are a pirate." {
+		t.Errorf("profile on disk has system prompt %q, want the one just set", got)
+	}
+	if got := m.profiles.Entries["test"].System; got != "You are a pirate." {
+		t.Errorf("profile in memory has system prompt %q, want the one just set", got)
+	}
+
+	m.runSlash("/system")
+	if got := saved(); got != "" {
+		t.Errorf("profile on disk still has system prompt %q after clearing", got)
+	}
+
+	// With no profile entry — the offline demo — there is nowhere to keep it,
+	// and that must not create one.
+	m.profileName = "demo"
+	m.runSlash("/system Be brief.")
+	if m.sess.System != "Be brief." {
+		t.Errorf("System = %q, want it set for the session regardless", m.sess.System)
+	}
+	onDisk, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
+	}
+	if _, ok := onDisk.Entries["demo"]; ok || len(onDisk.Entries) != 1 {
+		t.Errorf("a profile was invented for a server that has none: %v", onDisk.Entries)
+	}
+}
+
 func TestSlashClearKeepsModelAndSystem(t *testing.T) {
 	m := newTestModel(t)
 	m.sess.System = "be brief"
@@ -238,6 +321,60 @@ func TestSlashClearKeepsModelAndSystem(t *testing.T) {
 	}
 	if m.sess.Model != "llama3.2:latest" {
 		t.Errorf("Model = %q, want it preserved across /clear", m.sess.Model)
+	}
+}
+
+// /clear deletes the chat's messages — on disk as well. The store skips empty
+// sessions, so saving the emptied chat left the old file untouched, and the
+// cleared conversation came back in the saved-chat list and on --resume.
+func TestSlashClearRemovesTheSavedChat(t *testing.T) {
+	m := newTestModel(t)
+	id := m.sess.ID
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "something regrettable"})
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "noted"})
+	if cmd := m.persist(); cmd != nil {
+		t.Fatalf("could not save the chat to begin with: %s", m.status)
+	}
+	if saved, _ := m.store.List(); len(saved) != 1 {
+		t.Fatalf("store holds %d chats before the clear, want 1", len(saved))
+	}
+
+	m.runSlash("/clear")
+
+	if m.statusErr || m.status != "chat cleared" {
+		t.Errorf("status = %q (err=%v), want %q", m.status, m.statusErr, "chat cleared")
+	}
+	if _, err := m.store.Load(id); err == nil {
+		t.Error("the cleared chat is still on disk")
+	}
+	if saved, err := m.store.List(); err != nil || len(saved) != 0 {
+		t.Errorf("saved chats after the clear = %d (err %v), want none", len(saved), err)
+	}
+
+	// Clearing a chat that was never saved is not an error either.
+	m.runSlash("/clear")
+	if m.statusErr {
+		t.Errorf("clearing an unsaved chat reported %q", m.status)
+	}
+
+	// The chat itself lives on: the next message saves it under the same ID,
+	// with nothing of the old conversation in it.
+	if m.sess.ID != id {
+		t.Fatalf("clear replaced the session: %q, want %q", m.sess.ID, id)
+	}
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "a fresh start"})
+	if cmd := m.persist(); cmd != nil {
+		t.Fatalf("could not save after the clear: %s", m.status)
+	}
+	saved, err := m.store.Load(id)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(saved.Messages) != 1 || saved.Messages[0].Content != "a fresh start" {
+		t.Errorf("saved chat holds %+v, want only the new message", saved.Messages)
+	}
+	if len(saved.Tree) != 1 {
+		t.Errorf("saved chat has %d tree nodes, want only the new message's", len(saved.Tree))
 	}
 }
 
@@ -427,20 +564,170 @@ func TestNewSessionCarriesModelAndSystem(t *testing.T) {
 	}
 }
 
+// A session can open with a model the server has since lost. Nothing said so
+// until the first message came back as a 404.
+func TestModelListFlagsAModelTheServerLacks(t *testing.T) {
+	listed := modelsMsg{models: []client.Model{
+		{ID: "llama3.2:latest"},
+		{ID: "qwen2.5:7b"},
+		{ID: "registry.example:5000/team/coder"},
+	}}
+
+	cases := []struct {
+		model   string
+		missing bool
+	}{
+		{"llama3.2:latest", false}, // exactly as listed
+		{"qwen2.5:7b", false},
+		{"llama3.2", false},        // Ollama reads no tag as :latest
+		{"LLAMA3.2:latest", false}, // and names without regard to case
+		{"registry.example:5000/team/coder:latest", false},
+		{"mistral:latest", true}, // deleted since it was remembered
+		{"qwen2.5", true},        // :latest is not the tag installed
+		{"llama3.2:1b", true},
+	}
+	for _, c := range cases {
+		t.Run(c.model, func(t *testing.T) {
+			m := newTestModel(t)
+			m.sess.Model = c.model
+
+			m.Update(listed)
+
+			if m.sess.Model != c.model {
+				t.Errorf("model switched to %q on its own", m.sess.Model)
+			}
+			flagged := m.statusErr && strings.Contains(m.status, "not on this server")
+			if flagged != c.missing {
+				t.Errorf("status = %q (err=%v), want missing=%v", m.status, m.statusErr, c.missing)
+			}
+			if c.missing && (!strings.Contains(m.status, c.model) || !strings.Contains(m.status, "ctrl+p")) {
+				t.Errorf("status = %q, want it to name the model and the way out", m.status)
+			}
+		})
+	}
+}
+
+// A new session adopts the server's first model, which is no cause for a
+// warning; an empty list keeps its own, more useful message.
+func TestModelListStaysQuietWhenThereIsNothingToFlag(t *testing.T) {
+	m := newTestModel(t)
+	m.sess.Model = ""
+	m.Update(modelsMsg{models: []client.Model{{ID: "qwen2.5:7b"}}})
+	if m.sess.Model != "qwen2.5:7b" || m.status != "" {
+		t.Errorf("model = %q, status = %q; want the first model adopted quietly", m.sess.Model, m.status)
+	}
+
+	m = newTestModel(t)
+	m.Update(modelsMsg{})
+	if !strings.Contains(m.status, "no models installed") {
+		t.Errorf("status = %q, want the empty-server message", m.status)
+	}
+}
+
+// breakStore makes every save fail from here on, by putting a plain file where
+// the session directory should be. Unlike a read-only directory, that fails
+// the same way for root and on every platform.
+func breakStore(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("ALPACA_HOME"), "sessions")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A save that fails says so on the status bar — and stays there. The actions
+// that save used to set their own routine status straight after, replacing
+// the error before it was ever drawn: the chat was not being saved, and the
+// screen said "new chat".
+func TestFailedSaveIsNotOverwrittenByARoutineStatus(t *testing.T) {
+	results := []client.SearchResult{{Title: "Alpacas", URL: "https://example.com/alpacas"}}
+
+	actions := map[string]func(m *Model) tea.Cmd{
+		"/system":         func(m *Model) tea.Cmd { return m.runSlash("/system be brief") },
+		"/system (clear)": func(m *Model) tea.Cmd { return m.runSlash("/system") },
+		"/model":          func(m *Model) tea.Cmd { return m.runSlash("/model qwen") },
+		"model picker": func(m *Model) tea.Cmd {
+			m.pick = newPicker(pickerModel, "Choose a model", []pickerItem{{id: "qwen2.5:7b", title: "qwen2.5:7b"}})
+			m.mode = pickerModel
+			return m.choosePicked()
+		},
+		"new chat": func(m *Model) tea.Cmd { return m.newSession() },
+		"search results": func(m *Model) tea.Cmd {
+			_, cmd := m.Update(searchDoneMsg{epoch: m.convEpoch, query: "alpacas", results: results})
+			return cmd
+		},
+		"branch switch": func(m *Model) tea.Cmd { return m.switchVariant(0, 1) },
+		"graph jump": func(m *Model) tea.Cmd {
+			m.openGraph()
+			m.graphCur = 0
+			return m.graphJump()
+		},
+	}
+	for name, act := range actions {
+		t.Run(name, func(t *testing.T) {
+			m := readyModel(t)
+			m.models = []client.Model{{ID: "llama3.2:latest"}, {ID: "qwen2.5:7b"}}
+			m.sess.Append(client.Message{Role: client.RoleUser, Content: "first"})
+			m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "reply"})
+			m.sess.Rebase(0)
+			m.sess.Append(client.Message{Role: client.RoleUser, Content: "first, edited"})
+			m.rebuildCache()
+			breakStore(t)
+
+			cmd := act(m)
+
+			if !m.statusErr || !strings.Contains(m.status, "could not save session") {
+				t.Errorf("status = %q (err=%v), want the failed save left showing", m.status, m.statusErr)
+			}
+			if cmd == nil {
+				t.Error("no command returned: the error would never expire from the status bar")
+			}
+		})
+	}
+}
+
+// With the store healthy the same helper is invisible: the routine status
+// shows, exactly as worded before.
+func TestRoutineStatusShowsWhenTheSaveSucceeds(t *testing.T) {
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+
+	m.runSlash("/system be brief")
+	if m.statusErr || m.status != "system prompt set (8 chars)" {
+		t.Errorf("status = %q (err=%v), want the routine confirmation", m.status, m.statusErr)
+	}
+	m.newSession()
+	if m.statusErr || m.status != "new chat" {
+		t.Errorf("status = %q (err=%v), want %q", m.status, m.statusErr, "new chat")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-func TestHumanBytes(t *testing.T) {
-	cases := map[int64]string{
-		512:        "512 B",
-		2019393189: "2.0 GB",
-		1500:       "1.5 kB",
+// The model picker describes each model by what the server reported about it,
+// size included, and marks the one in use.
+func TestModelPickerDescribesEachModel(t *testing.T) {
+	m := newTestModel(t)
+	m.models = []client.Model{
+		{ID: "llama3.2:latest", ParameterSize: "3.2B", Quantization: "Q4_K_M", Size: 2019393189},
+		{ID: "mystery:latest"}, // a server that reported nothing about it
 	}
-	for in, want := range cases {
-		if got := humanBytes(in); got != want {
-			t.Errorf("humanBytes(%d) = %q, want %q", in, got, want)
-		}
+
+	m.openModelPicker()
+
+	if m.mode != pickerModel || len(m.pick.items) != 2 {
+		t.Fatalf("picker did not open on the two models: mode %v, %d items", m.mode, len(m.pick.items))
+	}
+	if got, want := m.pick.items[0].desc, "3.2B · Q4_K_M · 2.0 GB · current"; got != want {
+		t.Errorf("desc = %q, want %q", got, want)
+	}
+	if got := m.pick.items[1].desc; got != "" {
+		t.Errorf("desc = %q for a model with nothing reported, want it empty", got)
 	}
 }
 
@@ -538,6 +825,101 @@ func TestComposerRendersAtTheRequestedWidth(t *testing.T) {
 	}
 	if len(box) != composerRows {
 		t.Errorf("box has %d rows, want %d", len(box), composerRows)
+	}
+}
+
+// dockedChat is a chat with history at the given size: the docked layout,
+// composer at full width, nothing sliding.
+func dockedChat(t *testing.T, width, height int) *Model {
+	t.Helper()
+	m := newTestModel(t)
+	m.splashDone = true
+	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hello there"})
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "general kenobi"})
+	m.rebuildCache()
+	m.refreshViewport(true)
+	return m
+}
+
+// Drawing a composer resizes the textarea to fit it. The docked view used to
+// render the welcome screen's narrow composer after its own, on every frame,
+// purely to learn a row it only needs mid-slide — so each frame ended with
+// the textarea wrapped for a box that was not on screen, and the keys pressed
+// between frames moved through wraps the user could not see.
+func TestChatViewLeavesTheTextareaAtItsOnScreenWidth(t *testing.T) {
+	m := dockedChat(t, 200, 50)
+
+	m.renderComposer(m.composerWidth(0))
+	narrow := m.input.Width()
+	m.renderComposer(m.composerWidth(1))
+	docked := m.input.Width()
+	if narrow >= docked {
+		t.Fatalf("test needs a terminal wide enough to tell the two apart: %d vs %d", narrow, docked)
+	}
+
+	m.View()
+	if got := m.input.Width(); got != docked {
+		t.Errorf("textarea is %d columns after a frame, want the docked composer's %d (welcome width is %d)",
+			got, docked, narrow)
+	}
+
+	// What that breaks: a line that fits the box on screen but not the narrow
+	// one counted as two rows, so ↑ from it moved within a phantom wrap
+	// instead of climbing onto the attachment chips.
+	m.attachments = []attachment{{kind: attachText, content: "pasted", lines: 5}}
+	m.input.SetValue(strings.Repeat("x", narrow+10))
+	m.View()
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.attachFocus != 0 {
+		t.Errorf("↑ from a one-row message did not reach the chips (attachFocus = %d)", m.attachFocus)
+	}
+}
+
+// On a short terminal the dock sits above the row the welcome screen used.
+// The docked position used to come out of the slide's interpolation even at
+// rest, which rounds an upward journey one row short — pushing the composer
+// down a row and the status bar, errors and all, off the screen.
+func TestDockedComposerLeavesRoomForTheStatusBar(t *testing.T) {
+	for _, size := range [][2]int{{60, 16}, {80, 24}, {200, 50}} {
+		m := dockedChat(t, size[0], size[1])
+		rows := strings.Split(ansi.Strip(m.View()), "\n")
+
+		if len(rows) != size[1] {
+			t.Errorf("%dx%d: frame has %d rows", size[0], size[1], len(rows))
+			continue
+		}
+		if last := rows[len(rows)-1]; !strings.Contains(last, "2 messages") {
+			t.Errorf("%dx%d: last row is %q, want the status bar", size[0], size[1], last)
+		}
+		if above := rows[len(rows)-2]; !strings.Contains(above, "╰") {
+			t.Errorf("%dx%d: row above the status bar is %q, want the composer's bottom edge", size[0], size[1], above)
+		}
+	}
+}
+
+// The slide must arrive exactly at its destination whichever way it travels.
+// Truncation toward zero stopped an upward journey one row short.
+func TestLerpIntArrivesInBothDirections(t *testing.T) {
+	cases := []struct {
+		from, to int
+		t        float64
+		want     int
+	}{
+		{10, 20, 0, 10},
+		{10, 20, 1, 20},
+		{10, 20, 0.5, 15},
+		{10, 13, 0.5, 12}, // 11.5 rounds up, as it always did
+		{20, 10, 0, 20},
+		{20, 10, 1, 10},
+		{14, 11, 1, 11},
+		{20, 10, 0.5, 15},
+		{14, 11, 0.9, 11}, // 11.3 is nearer the dock than a row above it
+	}
+	for _, c := range cases {
+		if got := lerpInt(c.from, c.to, c.t); got != c.want {
+			t.Errorf("lerpInt(%d, %d, %v) = %d, want %d", c.from, c.to, c.t, got, c.want)
+		}
 	}
 }
 

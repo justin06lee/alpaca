@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -14,11 +16,9 @@ import (
 // Colour keys used by the pixel art. '.' is transparent.
 const (
 	pxWool   = 'W'
-	pxShade  = 'D'
 	pxEye    = 'E'
 	pxMuzzle = 'M'
 	pxHoof   = 'H'
-	pxInner  = 'I'
 	pxText   = 'T'
 	pxDrop   = 'S'
 	pxEmpty  = '.'
@@ -126,7 +126,14 @@ func (g *grid) blit(rows []string, atX, atY int, key rune) {
 // each stroke — never into the enclosed counters of A, P and C. Offsetting a
 // full copy of the glyph (the naive approach) fills those holes with shadow
 // pixels, which at 5x5 reads as muddy noise rather than an extrude.
-func wordmark() []string {
+//
+// The result never changes, so it is drawn once and shared: the opening asks
+// for it on every frame. Callers must treat the rows as read-only.
+func wordmark() []string { return wordmarkRows() }
+
+var wordmarkRows = sync.OnceValue(drawWordmark)
+
+func drawWordmark() []string {
 	const word = "ALPACA"
 	const glyphW, glyphH, gap = 5, 5, 2
 
@@ -157,7 +164,7 @@ func wordmark() []string {
 			}
 		}
 	}
-	return g.rows()
+	return slices.Clip(g.rows())
 }
 
 // at reads a cell, treating anything off the grid as transparent.
@@ -213,16 +220,31 @@ func (g *grid) rows() []string {
 	return out
 }
 
-// splashPalette maps colour keys to styles. Two are built: the settled one and
-// a brighter variant for the row the scan is currently on.
+// splashPalette maps colour keys to styles. Two exist: the settled one and a
+// brighter variant for the row the scan is currently on.
+//
+// Each is built once and shared, read-only. Building one is a map and a
+// handful of styles — nothing, except that the header's face goes through
+// here on every frame of the chat and the opening twice on every frame of
+// its own.
 func splashPalette(bright bool) map[rune]lipgloss.Style {
+	if bright {
+		return beamPalette()
+	}
+	return settledPalette()
+}
+
+var (
+	settledPalette = sync.OnceValue(func() map[rune]lipgloss.Style { return buildPalette(false) })
+	beamPalette    = sync.OnceValue(func() map[rune]lipgloss.Style { return buildPalette(true) })
+)
+
+func buildPalette(bright bool) map[rune]lipgloss.Style {
 	colors := map[rune]string{
 		pxWool:   "#C98A6B",
-		pxShade:  "#A66A50",
 		pxEye:    "#2A2118",
 		pxMuzzle: "#E4BA9B",
 		pxHoof:   "#6B4A38",
-		pxInner:  "#B5766A",
 		pxText:   "#E8A87C",
 		pxDrop:   "#7A4A35",
 	}
@@ -230,11 +252,9 @@ func splashPalette(bright bool) map[rune]lipgloss.Style {
 		// The beam washes everything toward white as it passes.
 		colors = map[rune]string{
 			pxWool:   "#FFF1E4",
-			pxShade:  "#FFE3CE",
 			pxEye:    "#8A7460",
 			pxMuzzle: "#FFF6EC",
 			pxHoof:   "#C9A991",
-			pxInner:  "#FFDCD2",
 			pxText:   "#FFFFFF",
 			pxDrop:   "#FFD9BC",
 		}
@@ -249,11 +269,20 @@ func splashPalette(bright bool) map[rune]lipgloss.Style {
 
 // splashArt is the whole image as colour-key rows: the animal, a gap, then the
 // wordmark. Sizing decisions belong to the layout, not here.
+//
+// Both variants are assembled once and shared, read-only: the layout is
+// worked out afresh for every frame of the opening, sixty times a second.
 func splashArt(withAnimal bool) []string {
-	mark := wordmark()
 	if !withAnimal {
-		return mark
+		return wordmark()
 	}
+	return animalArt()
+}
+
+var animalArt = sync.OnceValue(drawAnimalArt)
+
+func drawAnimalArt() []string {
+	mark := wordmark()
 	// The animal is drawn on its own narrow canvas; shift it here so it sits
 	// centred over the wordmark, since the renderer aligns every row of the
 	// combined image to a single left edge.
@@ -263,7 +292,9 @@ func splashArt(withAnimal bool) []string {
 		rows = append(rows, pad+row)
 	}
 	rows = append(rows, "")
-	return append(rows, mark...)
+	// Clipped so that an append by a caller copies rather than writing into
+	// the shared rows.
+	return slices.Clip(append(rows, mark...))
 }
 
 // splashLayout picks how the image is drawn for a given terminal.

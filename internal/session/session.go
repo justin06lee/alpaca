@@ -7,7 +7,9 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/justin06lee/alpaca/internal/atomicfile"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 )
@@ -122,12 +125,15 @@ func (s *Session) Clear() {
 //
 // The system prompt is stored separately rather than as messages[0] so it can
 // be changed mid-conversation without rewriting history.
+//
+// The result is always a fresh slice, never Messages itself: the caller hands
+// it to a goroutine that encodes it while the interface keeps editing the
+// session, and switching branches rewrites Messages in place.
 func (s *Session) Wire() []client.Message {
-	if strings.TrimSpace(s.System) == "" {
-		return s.Messages
-	}
 	out := make([]client.Message, 0, len(s.Messages)+1)
-	out = append(out, client.Message{Role: client.RoleSystem, Content: s.System})
+	if strings.TrimSpace(s.System) != "" {
+		out = append(out, client.Message{Role: client.RoleSystem, Content: s.System})
+	}
 	return append(out, s.Messages...)
 }
 
@@ -192,28 +198,14 @@ func (s *Store) Save(sess *Session) error {
 	}
 
 	// Same atomic write as the config store: a crash must not truncate history.
-	tmp, err := os.CreateTemp(s.dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+	if err := atomicfile.Write(s.path(sess.ID), data, 0o600); err != nil {
+		return fmt.Errorf("save session: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write session: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, s.path(sess.ID))
+	return nil
 }
 
-// Load reads one session.
+// Load reads one session, mending a branch tree that no longer matches its
+// messages.
 func (s *Store) Load(id string) (*Session, error) {
 	data, err := os.ReadFile(s.path(id))
 	if err != nil {
@@ -223,6 +215,8 @@ func (s *Store) Load(id string) (*Session, error) {
 	if err := json.Unmarshal(data, &sess); err != nil {
 		return nil, fmt.Errorf("parse session %s: %w", id, err)
 	}
+	// The file may have been edited since alpaca wrote it; see repair.
+	sess.repair()
 	return &sess, nil
 }
 
@@ -232,7 +226,7 @@ func (s *Store) Load(id string) (*Session, error) {
 // bad file should not make the user's entire history inaccessible.
 func (s *Store) List() ([]*Session, error) {
 	entries, err := os.ReadDir(s.dir)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
@@ -258,7 +252,7 @@ func (s *Store) List() ([]*Session, error) {
 // Delete removes a session.
 func (s *Store) Delete(id string) error {
 	err := os.Remove(s.path(id))
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err

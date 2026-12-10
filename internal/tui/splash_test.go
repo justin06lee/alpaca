@@ -404,3 +404,78 @@ func TestSplashAnimalIsCentredOverTheWordmark(t *testing.T) {
 		t.Errorf("animal margins are %d and %d pixels — it is not centred over the wordmark", leading, trailing)
 	}
 }
+
+// The palettes and the art are built once and shared between frames. Sharing
+// must be invisible: every call draws exactly what the first one did, and
+// nothing a caller does with a result reaches the next caller.
+func TestSplashCachesDrawTheSameEveryTime(t *testing.T) {
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(old)
+
+	for _, size := range [][2]int{{120, 44}, {80, 24}, {44, 10}} {
+		for _, scan := range []int{0, 7, 400} {
+			first := renderSplash(size[0], size[1], scan, "workshop")
+			if again := renderSplash(size[0], size[1], scan, "workshop"); again != first {
+				t.Errorf("%dx%d scan %d: the splash drew differently the second time", size[0], size[1], scan)
+			}
+		}
+	}
+	for name, art := range map[string][]string{"welcome": miniAlpaca, "header": alpacaHead} {
+		if first := renderSprite(art); renderSprite(art) != first {
+			t.Errorf("the %s sprite drew differently the second time", name)
+		}
+	}
+
+	for _, withAnimal := range []bool{true, false} {
+		// Two callers that each append to what they were handed must not end
+		// up writing into the same spare capacity of the shared rows.
+		one := append(splashArt(withAnimal), "first caller")
+		two := append(splashArt(withAnimal), "second caller")
+		if one[len(one)-1] != "first caller" || two[len(two)-1] != "second caller" {
+			t.Errorf("splashArt(%v): one caller's append overwrote another's", withAnimal)
+		}
+	}
+	if len(splashArt(true)) != len(alpacaPixels)+1+len(wordmark()) {
+		t.Errorf("full art has %d rows, want the animal, a gap, and the wordmark", len(splashArt(true)))
+	}
+
+	// One colour per key the art uses, in both palettes.
+	for _, bright := range []bool{false, true} {
+		palette := splashPalette(bright)
+		for _, key := range []rune{pxWool, pxEye, pxMuzzle, pxHoof, pxText, pxDrop} {
+			if _, ok := palette[key]; !ok {
+				t.Errorf("palette (bright=%v) has no colour for %q", bright, string(key))
+			}
+		}
+		if _, ok := palette[pxEmpty]; ok {
+			t.Errorf("palette (bright=%v) paints the transparent key", bright)
+		}
+	}
+}
+
+// Every key the art is drawn with has a colour, and nothing else does: a key
+// with no art behind it is a colour that cannot appear.
+func TestPaletteCoversExactlyTheKeysTheArtUses(t *testing.T) {
+	used := map[rune]bool{}
+	for _, art := range [][]string{splashArt(true), miniAlpaca, alpacaHead} {
+		for _, row := range art {
+			for _, key := range row {
+				if key != pxEmpty {
+					used[key] = true
+				}
+			}
+		}
+	}
+	palette := splashPalette(false)
+	for key := range used {
+		if _, ok := palette[key]; !ok {
+			t.Errorf("the art uses %q, which has no colour", string(key))
+		}
+	}
+	for key := range palette {
+		if !used[key] {
+			t.Errorf("the palette colours %q, which no art uses", string(key))
+		}
+	}
+}

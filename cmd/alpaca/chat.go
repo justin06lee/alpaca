@@ -111,8 +111,9 @@ that even when a remote server is the default.
 	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
 		return fmt.Errorf("chat interface: %w", err)
 	}
-	// A connection failure ends the session; report it out here where it can be
-	// printed in full rather than squeezed into a status bar.
+	// A connection failure ends the session, and a chat that could not be saved
+	// on the way out has no status bar left to say so; both are reported out
+	// here, where they can be printed in full.
 	return ui.Err()
 }
 

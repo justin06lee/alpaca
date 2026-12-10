@@ -67,9 +67,40 @@ func TestDragSelectsAndCopiesWhatIsOnScreen(t *testing.T) {
 	if !strings.Contains(m.status, "copied selection") {
 		t.Errorf("status = %q, want a copy confirmation", m.status)
 	}
+	if got := testClip.last(); got != "General Kenobi." {
+		t.Errorf("clipboard holds %q, want exactly what was highlighted", got)
+	}
 	// The highlight survives the release as proof of what was copied.
 	if !m.sel.active || m.sel.dragging {
 		t.Errorf("selection after release: active=%v dragging=%v, want active only", m.sel.active, m.sel.dragging)
+	}
+}
+
+// A one-row copy reports its length in characters; accented text is more
+// bytes than that.
+func TestSelectionCountsCharactersNotBytes(t *testing.T) {
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleAssistant, Content: "Voilà: déjà vu."})
+	m.rebuildCache()
+	m.refreshViewport(true)
+	m.View()
+
+	const text = "déjà vu." // 8 characters, 10 bytes
+	x, y := findOnScreen(t, m, text)
+	last := x + lipgloss.Width(text) - 1
+
+	m.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: x, Y: y})
+	m.Update(tea.MouseMsg{Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft, X: last, Y: y})
+	m.Update(tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft, X: last, Y: y})
+
+	if got := m.selectedText(); got != text {
+		t.Fatalf("selectedText = %q, want %q", got, text)
+	}
+	if m.status != "copied selection · 8 chars" {
+		t.Errorf("status = %q, want %q", m.status, "copied selection · 8 chars")
+	}
+	if got := testClip.last(); got != text {
+		t.Errorf("clipboard holds %q, want %q", got, text)
 	}
 }
 

@@ -161,6 +161,80 @@ func TestHelpFloatsOverTheChat(t *testing.T) {
 	assertWellFormed(t, m, view)
 }
 
+// The help panel must be whole whenever it floats. It was positioned by
+// counting the content's rows, but at its fixed width five of them wrapped,
+// so on anything under fifty rows the bottom of the panel — the last
+// commands and "any key to close" — hung off the screen.
+func TestHelpPanelIsNeverCutOff(t *testing.T) {
+	for _, width := range []int{70, 80, 100, 140} {
+		for height := 43; height <= 60; height++ {
+			m := panelModel(t)
+			m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			m.showHelp = true
+
+			view := m.View()
+			plain := ansi.Strip(view)
+			if !strings.Contains(plain, "any key to close") {
+				t.Errorf("%dx%d: the end of the help is off screen", width, height)
+				continue
+			}
+			if !strings.Contains(plain, "answer") {
+				continue // no room to float: the full-screen list is the whole view
+			}
+			assertWellFormed(t, m, view)
+
+			// Floating: the panel's bottom edge follows its last line.
+			rows := strings.Split(plain, "\n")
+			for i, row := range rows {
+				if strings.Contains(row, "any key to close") {
+					if i+1 >= len(rows) || !strings.Contains(rows[i+1], "╰") {
+						t.Errorf("%dx%d: the panel has no bottom edge", width, height)
+					}
+				}
+			}
+		}
+	}
+}
+
+// With room for it, the panel is as wide as its longest row: nothing wraps.
+func TestHelpPanelFitsItsRowsOnOneLineEach(t *testing.T) {
+	m := panelModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 60})
+	m.showHelp = true
+	plain := ansi.Strip(m.View())
+
+	for _, whole := range []string{
+		"staged as a chip — ↑ focuses it, enter views it",
+		"read that message · e edits it · ←/→ its ✦ branches",
+		"in an image preview: open it full-res in the viewer",
+	} {
+		if !strings.Contains(plain, whole) {
+			t.Errorf("help row wrapped or is missing: %q", whole)
+		}
+	}
+}
+
+// The in-app help is where a command gets discovered, so every command the
+// README lists has a row — /graph model was documented and missing.
+func TestHelpListsEverySlashCommand(t *testing.T) {
+	help := ansi.Strip(helpContent())
+	for _, command := range []string{
+		"/model", "/new", "/sessions", "/system", "/retry", "/copy", "/clear",
+		"/search", "/graph", "/graph model", "/stats", "/help", "/quit",
+	} {
+		found := false
+		for _, line := range strings.Split(help, "\n") {
+			// At the start of a row, or after the "·" that pairs two commands.
+			if strings.HasPrefix(line, command+" ") || strings.Contains(line, "· "+command+" ") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("help has no row for %s", command)
+		}
+	}
+}
+
 // Terminals with no room to float fall back to the full-screen list.
 func TestPanelsFallBackOnTinyTerminals(t *testing.T) {
 	m := panelModel(t)

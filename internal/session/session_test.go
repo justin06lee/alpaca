@@ -1,6 +1,9 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +83,39 @@ func TestWireIgnoresBlankSystemPrompt(t *testing.T) {
 	s.System = "   \n  "
 	if got := s.Wire(); len(got) != 1 {
 		t.Errorf("Wire() = %d messages, want the whitespace-only system prompt ignored", len(got))
+	}
+}
+
+// A request in flight reads the wire list from another goroutine while the
+// interface goes on editing the session. Without a system prompt Wire used to
+// return Messages itself, and switching branches rewrites that backing array
+// in place — the request could be encoded with another branch's text in it.
+func TestWireNeverAliasesTheStoredHistory(t *testing.T) {
+	s := New("m", "box")
+	s.Append(client.Message{Role: client.RoleUser, Content: "original prompt"})
+	s.Append(client.Message{Role: client.RoleAssistant, Content: "original answer"})
+	s.Rebase(0)
+	s.Append(client.Message{Role: client.RoleUser, Content: "edited prompt"})
+	s.Append(client.Message{Role: client.RoleAssistant, Content: "edited answer"})
+
+	wire := s.Wire()
+
+	// Switching branches rewrites Messages over the same backing array.
+	if !s.SwitchVariant(0, 1) {
+		t.Fatal("SwitchVariant refused")
+	}
+	if s.Messages[0].Content != "original prompt" {
+		t.Fatalf("switch did not take: %+v", s.Messages)
+	}
+	if wire[0].Content != "edited prompt" || wire[1].Content != "edited answer" {
+		t.Errorf("an earlier Wire() changed under a branch switch: %+v", wire)
+	}
+
+	// And the other direction: scribbling on the result leaves history alone.
+	again := s.Wire()
+	again[0].Content = "scribbled"
+	if s.Messages[0].Content != "original prompt" {
+		t.Errorf("writing to Wire()'s result reached Messages: %+v", s.Messages)
 	}
 }
 
@@ -164,6 +200,37 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if len(loaded.Messages) != 2 || loaded.Messages[1].Content != "hi there" {
 		t.Errorf("messages did not survive: %+v", loaded.Messages)
+	}
+}
+
+// A save replaces the file whole: history is private to the user, and a
+// rewrite leaves nothing behind but the session file itself.
+func TestStoreSaveIsPrivateAndLeavesNoTempFiles(t *testing.T) {
+	store := newTestStore(t)
+
+	s := New("m", "box")
+	s.Append(client.Message{Role: client.RoleUser, Content: "hello"})
+	for i := 0; i < 2; i++ { // the second save replaces the first
+		if err := store.Save(s); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+	}
+
+	entries, err := os.ReadDir(store.dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != s.ID+".json" {
+		t.Errorf("store holds %v, want only %s.json", entries, s.ID)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(store.dir, s.ID+".json"))
+		if err != nil {
+			t.Fatalf("Stat: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("session file mode = %o, want 600", perm)
+		}
 	}
 }
 

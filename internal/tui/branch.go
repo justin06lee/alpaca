@@ -52,5 +52,5 @@ func (m *Model) switchVariant(i, delta int) tea.Cmd {
 	m.rebuildCache()
 	m.refreshViewport(true)
 	k, n := m.sess.Variants(i)
-	return tea.Batch(m.persist(), m.setStatus(fmt.Sprintf("branch %d of %d", k, n), false))
+	return m.statusAfterSave(m.persist(), fmt.Sprintf("branch %d of %d", k, n))
 }

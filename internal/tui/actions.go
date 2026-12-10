@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/session"
@@ -77,14 +77,23 @@ func (m *Model) composeOutgoing(text string) string {
 // newSession archives the current chat and starts a fresh one, carrying over
 // the model and system prompt since those are usually still what the user wants.
 func (m *Model) newSession() tea.Cmd {
-	if m.streaming {
-		m.stopStream()
-	}
+	// A reply still arriving belongs to the chat being archived; it is
+	// committed there before the session is swapped out from under it.
+	settleCmd := m.settleStream()
 	saveCmd := m.persist()
+	// A chat that could not be written is not archived, it is about to be
+	// lost — so it stays on screen. Replacing it anyway left an error on the
+	// status bar describing a loss that had already happened; this way the
+	// disk can be seen to and ctrl+n tried again, or the text copied out.
+	// An empty chat has nothing to save and never lands here.
+	if saveCmd != nil {
+		return tea.Batch(settleCmd, saveCmd)
+	}
 
 	model, system := m.sess.Model, m.sess.System
 	m.sess = session.New(model, m.profileName)
 	m.sess.System = system
+	m.convEpoch++
 
 	m.editFrom = -1
 	m.rendered = m.rendered[:0]
@@ -92,7 +101,7 @@ func (m *Model) newSession() tea.Cmd {
 	m.lastElapsed = 0
 	m.refreshViewport(true)
 
-	return tea.Batch(saveCmd, m.setStatus("new chat", false))
+	return tea.Batch(settleCmd, m.setStatus("new chat", false))
 }
 
 func (m *Model) openModelPicker() tea.Cmd {
@@ -110,7 +119,7 @@ func (m *Model) openModelPicker() tea.Cmd {
 			meta = append(meta, mod.Quantization)
 		}
 		if mod.Size > 0 {
-			meta = append(meta, humanBytes(mod.Size))
+			meta = append(meta, client.HumanBytes(mod.Size))
 		}
 		if mod.ID == m.sess.Model {
 			meta = append(meta, "current")
@@ -171,7 +180,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		// has to be re-rendered.
 		m.rebuildCache()
 		m.refreshViewport(true)
-		return tea.Batch(m.persist(), m.setStatus("model: "+item.id, false))
+		return m.statusAfterSave(m.persist(), "model: "+item.id)
 
 	case pickerGraphModel:
 		return m.setGraphModel(item.id)
@@ -180,19 +189,31 @@ func (m *Model) choosePicked() tea.Cmd {
 		if item.id == m.sess.ID {
 			return nil
 		}
-		saveCmd := m.persist()
+		// Loaded before anything is disturbed, so a chat that will not open
+		// costs the current one nothing — not even a reply in progress.
 		loaded, err := m.store.Load(item.id)
 		if err != nil {
 			return m.setStatus("could not open that chat: "+err.Error(), true)
 		}
+		// A reply still arriving stays with the chat that asked for it:
+		// without this it kept generating and was committed to the one
+		// being opened.
+		settleCmd := m.settleStream()
+		saveCmd := m.persist()
+		// As in newSession: a chat that could not be saved is not swapped
+		// away, since memory is the only place it still exists.
+		if saveCmd != nil {
+			return tea.Batch(settleCmd, saveCmd)
+		}
 		m.sess = loaded
+		m.convEpoch++
 		m.editFrom = -1
 		m.lastUsage = nil
 		m.lastElapsed = 0
 		m.rebuildCache()
 		m.refreshViewport(true)
 		m.viewport.GotoBottom()
-		return tea.Batch(saveCmd, m.setStatus("opened: "+item.title, false))
+		return tea.Batch(settleCmd, m.setStatus("opened: "+item.title, false))
 	}
 	return nil
 }
@@ -241,13 +262,14 @@ func (m *Model) retry() tea.Cmd {
 // decides to reach for the tool.
 func (m *Model) runSearch(query string) tea.Cmd {
 	c := m.client
+	asked := m.convEpoch
 	return tea.Batch(
 		m.setStatus("searching: "+query, false),
 		func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
 			results, err := c.Search(ctx, query, 5)
-			return searchDoneMsg{query: query, results: results, err: err}
+			return searchDoneMsg{epoch: asked, query: query, results: results, err: err}
 		},
 	)
 }
@@ -259,6 +281,13 @@ func (m *Model) applySearch(msg searchDoneMsg) tea.Cmd {
 	}
 	if len(msg.results) == 0 {
 		return m.setStatus("no results for "+msg.query, false)
+	}
+	// A search can take most of a minute, long enough to have moved to
+	// another chat or cleared this one. Its results are context for the
+	// conversation that asked, and would be noise — sent to the model on
+	// every turn — in any other.
+	if msg.epoch != m.convEpoch {
+		return m.setStatus(fmt.Sprintf("results for %q arrived after switching chats — not added", msg.query), false)
 	}
 
 	var b strings.Builder
@@ -273,8 +302,8 @@ func (m *Model) applySearch(msg searchDoneMsg) tea.Cmd {
 	m.sess.Append(client.Message{Role: client.RoleSystem, Content: b.String()})
 	m.cacheLast()
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(),
-		m.setStatus(fmt.Sprintf("%d results added to the conversation", len(msg.results)), false))
+	return m.statusAfterSave(m.persist(),
+		fmt.Sprintf("%d results added to the conversation", len(msg.results)))
 }
 
 func (m *Model) copyLastReply() tea.Cmd {
@@ -282,20 +311,27 @@ func (m *Model) copyLastReply() tea.Cmd {
 	if !ok {
 		return m.setStatus("no reply to copy yet", false)
 	}
-	if err := clipboard.WriteAll(msg.Content); err != nil {
+	if err := writeClipboard(msg.Content); err != nil {
 		return m.setStatus("clipboard unavailable: "+err.Error(), true)
 	}
-	return m.setStatus(fmt.Sprintf("copied %d characters", len(msg.Content)), false)
+	return m.setStatus(fmt.Sprintf("copied %d characters", utf8.RuneCountInString(msg.Content)), false)
 }
 
 // quit saves everything worth keeping, then exits.
 func (m *Model) quit() tea.Cmd {
 	m.quitting = true
-	if m.streaming {
-		m.stopStream()
-	}
+	// The program is about to exit, so the channel close that would normally
+	// commit a reply in progress will never be seen. Commit it now: what the
+	// user watched arrive should be there when they come back.
+	m.settleStream()
 	m.discardAttachments()
-	_ = m.store.Save(m.sess)
+	// The one save with no status bar left to report to. The quit goes ahead
+	// regardless — holding someone in a program they asked to leave is worse —
+	// but the failure is kept for the command line to print, rather than the
+	// conversation vanishing without a word.
+	if err := m.store.Save(m.sess); err != nil {
+		m.exitSaveErr = fmt.Errorf("could not save the chat before exiting: %w", err)
+	}
 	m.rememberModel()
 	// ctrl+c works from anywhere — including the opening, while the
 	// connection is still being raced. There is no client yet then, and
@@ -321,19 +357,6 @@ func (m *Model) stats() tea.Cmd {
 			m.lastElapsed.Round(time.Millisecond)))
 	}
 	return m.setStatus(strings.Join(parts, " · "), false)
-}
-
-func humanBytes(n int64) string {
-	const unit = 1000
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for n/div >= unit && exp < 3 {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGT"[exp])
 }
 
 func relativeTime(t time.Time) string {

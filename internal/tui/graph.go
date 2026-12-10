@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -34,11 +35,13 @@ type graphRow struct {
 	sum    bool // label is a model summary rather than an excerpt
 }
 
-// graphSumMsg delivers one node's summary from the graphing model.
+// graphSumMsg delivers one node's summary from the graphing model. gen is the
+// summarization chain that asked for it (see Model.graphGen).
 type graphSumMsg struct {
 	id  string
 	sum string
 	err error
+	gen int
 }
 
 // graphHeaderRows / graphFooterRows frame the tree window.
@@ -48,10 +51,14 @@ const (
 )
 
 // graphModelName is the model /graph summarizes with: the profile's chosen
-// graphing model, or the chat model doing double duty.
+// graphing model, failing that the one chosen this run, or the chat model
+// doing double duty.
 func (m *Model) graphModelName() string {
 	if prof, ok := m.profiles.Entries[m.profileName]; ok && prof.GraphModel != "" {
 		return prof.GraphModel
+	}
+	if m.graphModel != "" {
+		return m.graphModel
 	}
 	return m.sess.Model
 }
@@ -78,9 +85,13 @@ func (m *Model) openGraph() tea.Cmd {
 
 func (m *Model) closeGraph() {
 	m.graphOpen = false
-	// The chain stops scheduling itself once the view is gone; leaving busy
-	// state set would strand the next /graph in a fake "summarizing".
+	// The chain ends with the view; leaving busy state set would strand the
+	// next /graph in a fake "summarizing". Retiring its generation is what
+	// actually ends it: a request may still be in flight, and its answer must
+	// not find a chain to carry on — least of all the one a reopened graph
+	// has started since.
 	m.graphBusy = false
+	m.graphGen++
 }
 
 // buildGraphRows flattens the tree into drawable lines. Single children
@@ -181,6 +192,7 @@ func (m *Model) startSummaries() tea.Cmd {
 		return nil
 	}
 	m.graphBusy = true
+	m.graphGen++
 	m.graphDone = 0
 	m.graphTotal = missing
 	return m.summarizeNext()
@@ -203,24 +215,41 @@ func (m *Model) summarizeNext() tea.Cmd {
 
 	c := m.client
 	model := m.graphModelName()
+	gen := m.graphGen
 	id, content, role := target.ID, target.Msg.Content, target.Msg.Role
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 
 		sum, err := summarize(ctx, c, model, role, content)
-		return graphSumMsg{id: id, sum: sum, err: err}
+		return graphSumMsg{id: id, sum: sum, err: err, gen: gen}
 	}
+}
+
+// summaryClip is how much of a message the graphing model is shown, in bytes.
+const summaryClip = 6000
+
+// clipForSummary cuts a long message down to its head: that is where its
+// point lives, and a summary prompt does not deserve a 100k-token context.
+//
+// The cut backs up to a character boundary. Slicing at a fixed byte offset
+// can land inside a multi-byte character, and the request would then carry
+// invalid UTF-8 — which JSON encoding turns into U+FFFD for the model to
+// puzzle over.
+func clipForSummary(content string) string {
+	if len(content) <= summaryClip {
+		return content
+	}
+	cut := summaryClip
+	for cut > 0 && !utf8.RuneStart(content[cut]) {
+		cut--
+	}
+	return content[:cut] + "…"
 }
 
 // summarize asks the graphing model for a one-line compression of a message.
 func summarize(ctx context.Context, c *client.Client, model, role, content string) (string, error) {
-	// Long messages are clipped: the head of a message is where its point
-	// lives, and a summary prompt does not deserve a 100k-token context.
-	const clip = 6000
-	if len(content) > clip {
-		content = content[:clip] + "…"
-	}
+	content = clipForSummary(content)
 
 	who := "the user"
 	if role == client.RoleAssistant {
@@ -270,14 +299,28 @@ func firstSentenceLine(s string) string {
 	return ""
 }
 
-// handleGraphSum records one finished summary and schedules the next while
-// the view is open.
+// handleGraphSum records one finished summary and, when it belongs to the
+// chain in progress, schedules the next.
+//
+// An answer can outlive its chain: closing the graph does not recall the
+// request in flight. When that answer was allowed to schedule a successor,
+// closing and reopening the graph left two chains running side by side —
+// each asking the one Ollama instance to summarize, which is exactly what
+// "one request at a time" exists to prevent.
 func (m *Model) handleGraphSum(msg graphSumMsg) tea.Cmd {
+	current := msg.gen == m.graphGen
 	if msg.err != nil {
+		if !current {
+			return nil // a failure in a chain nobody is waiting on
+		}
 		m.graphBusy = false
 		return m.setStatus("summarizing failed: "+msg.err.Error(), true)
 	}
-	if node, ok := m.sess.Tree[msg.id]; ok {
+
+	// The work is done and still valid — a node's content never changes — so
+	// a late answer is kept too, unless a newer chain got there first.
+	recorded := false
+	if node, ok := m.sess.Tree[msg.id]; ok && (current || node.Sum == "") {
 		sum := msg.sum
 		if sum == "" {
 			// The model said nothing usable; fall back to the excerpt and
@@ -285,17 +328,24 @@ func (m *Model) handleGraphSum(msg graphSumMsg) tea.Cmd {
 			sum = excerpt(node.Msg.Content)
 		}
 		node.Sum = sum
+		recorded = true
 	}
-	m.graphDone++
 
-	saveCmd := m.persist()
-	if !m.graphOpen {
-		// The user left; finish bookkeeping but stop burning the server.
-		m.graphBusy = false
-		return saveCmd
+	if !current {
+		// Kept, but not counted and not continued: the progress line and the
+		// next request both belong to whichever chain is running now.
+		if !recorded {
+			return nil
+		}
+		if m.graphOpen {
+			m.buildGraphRows()
+		}
+		return m.persist()
 	}
+
+	m.graphDone++
 	m.buildGraphRows()
-	return tea.Batch(saveCmd, m.summarizeNext())
+	return tea.Batch(m.persist(), m.summarizeNext())
 }
 
 // resummarize throws every summary away and refills them with the current
@@ -398,7 +448,7 @@ func (m *Model) graphJump() tea.Cmd {
 			break
 		}
 	}
-	return tea.Batch(m.persist(), m.setStatus(fmt.Sprintf("message %d of %d", idx+1, len(m.sess.Messages)), false))
+	return m.statusAfterSave(m.persist(), fmt.Sprintf("message %d of %d", idx+1, len(m.sess.Messages)))
 }
 
 // handleGraphMouse scrolls the tree with the wheel and jumps on click.
@@ -526,7 +576,12 @@ func (m *Model) openGraphModelPicker() tea.Cmd {
 
 // setGraphModel records the choice on the profile, so it holds across
 // sessions the same way the chat model does.
+//
+// It is kept on the model as well, for when there is no profile to hold it:
+// the offline demo has none, and the status there announced a graphing model
+// that graphModelName then never returned.
 func (m *Model) setGraphModel(id string) tea.Cmd {
+	m.graphModel = id
 	if prof, ok := m.profiles.Entries[m.profileName]; ok {
 		prof.GraphModel = id
 	}

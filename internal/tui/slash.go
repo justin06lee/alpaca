@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -115,30 +116,42 @@ func (m *Model) setModelByName(want string) tea.Cmd {
 	m.rememberModel()
 	m.rebuildCache()
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(), m.setStatus("model: "+chosen, false))
+	return m.statusAfterSave(m.persist(), "model: "+chosen)
 }
 
-// setSystem changes the system prompt; an empty argument clears it.
+// setSystem changes the system prompt; an empty argument clears it. Either
+// way the choice is remembered for this server, like the model.
 func (m *Model) setSystem(text string) tea.Cmd {
 	m.sess.System = text
+	m.rememberSystem()
 	m.refreshViewport(true)
 
 	if text == "" {
-		return tea.Batch(m.persist(), m.setStatus("system prompt cleared", false))
+		return m.statusAfterSave(m.persist(), "system prompt cleared")
 	}
-	return tea.Batch(m.persist(), m.setStatus("system prompt set ("+fmt.Sprint(len(text))+" chars)", false))
+	return m.statusAfterSave(m.persist(), fmt.Sprintf("system prompt set (%d chars)", utf8.RuneCountInString(text)))
 }
 
 // clearMessages empties the current chat but keeps the model and system prompt.
 func (m *Model) clearMessages() tea.Cmd {
-	if m.streaming {
-		m.stopStream()
-	}
+	// An empty chat was asked for, so a reply in progress is dropped rather
+	// than committed — left to finish, it came back into the cleared chat.
+	m.discardStream()
 	m.sess.Clear()
+	m.convEpoch++
 	m.editFrom = -1
 	m.rendered = m.rendered[:0]
 	m.lastUsage = nil
 	m.lastElapsed = 0
 	m.refreshViewport(true)
-	return tea.Batch(m.persist(), m.setStatus("chat cleared", false))
+
+	// The saved copy has to go too, and saving cannot do it: the store skips
+	// empty sessions, so a save here left the old file exactly as it was and
+	// the "cleared" chat came back, every message intact, in the saved-chat
+	// list and on --resume. The session keeps its identity in memory, so the
+	// next message saves it afresh under the same ID.
+	if err := m.store.Delete(m.sess.ID); err != nil {
+		return m.setStatus("could not delete the saved chat: "+err.Error(), true)
+	}
+	return m.setStatus("chat cleared", false)
 }

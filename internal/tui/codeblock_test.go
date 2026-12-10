@@ -42,6 +42,242 @@ func TestSplitFencesTreatsUnterminatedFenceAsCode(t *testing.T) {
 	}
 }
 
+// describe flattens segments for comparison: kind, language, and body.
+func describe(segs []mdSegment) []string {
+	var out []string
+	for _, s := range segs {
+		if s.code {
+			out = append(out, "code:"+s.lang+":"+s.body)
+		} else {
+			out = append(out, "prose:"+s.body)
+		}
+	}
+	return out
+}
+
+// A block ends at the fence that opened it — same character, at least as
+// long, nothing after — and at nothing else. Every fence-looking line used to
+// toggle, so a block quoting a fence came apart in the middle.
+func TestSplitFencesHonoursTheFenceThatWasOpened(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			"three backticks inside four",
+			"Like this:\n````markdown\n```go\nfmt.Println(1)\n```\n````\nDone.",
+			[]string{"prose:Like this:", "code:markdown:```go\nfmt.Println(1)\n```", "prose:Done."},
+		},
+		{
+			"tildes inside backticks",
+			"```sh\ncat <<EOF\n~~~\nEOF\n```\nDone.",
+			[]string{"code:sh:cat <<EOF\n~~~\nEOF", "prose:Done."},
+		},
+		{
+			"backticks inside tildes",
+			"~~~md\n```\nx\n```\n~~~",
+			[]string{"code:md:```\nx\n```"},
+		},
+		{
+			"a fence with an info string does not close",
+			"```go\na()\n```python\nb()\n```",
+			[]string{"code:go:a()\n```python\nb()"},
+		},
+		{
+			"a shorter fence does not close",
+			"~~~~\n~~~\n~~~~\nafter",
+			[]string{"code::~~~", "prose:after"},
+		},
+		{
+			"a longer fence does, trailing spaces and all",
+			"```\na\n`````  \nafter",
+			[]string{"code::a", "prose:after"},
+		},
+		{
+			"mid-stream, the outer fence still open",
+			"````md\n```go\nfunc main() {",
+			[]string{"code:md:```go\nfunc main() {"},
+		},
+		{
+			"inline code at the start of a line is prose",
+			"```ls -la``` lists everything\nand more",
+			[]string{"prose:```ls -la``` lists everything\nand more"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := describe(splitFences(c.text))
+			if strings.Join(got, " | ") != strings.Join(c.want, " | ") {
+				t.Errorf("segments:\n got %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A fence indented under a list item gives up that indentation on every line
+// of its content — up to as much as the fence had, spaces only — so the code
+// keeps its own shape and loses the list's.
+func TestSplitFencesStripsTheFenceIndentFromTheBody(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			"three spaces, in a numbered list",
+			"1. Run:\n   ```sh\n   ls -la\n     | sort\n   ```\n2. Done.",
+			[]string{"prose:1. Run:", "code:sh:ls -la\n  | sort", "prose:2. Done."},
+		},
+		{
+			"four spaces, relative indentation kept",
+			"- Define it:\n    ```py\n    def f():\n        return 1\n\n    f()\n    ```",
+			[]string{"prose:- Define it:", "code:py:def f():\n    return 1\n\nf()"},
+		},
+		{
+			"lines indented less than the fence lose only what they have",
+			"   ```\n x\ny\n     z\n   ```",
+			[]string{"code::x\ny\n  z"},
+		},
+		{
+			"tabs are not the fence's indentation",
+			"  ```make\n  all:\n\tgo build\n  \tgo test\n  ```",
+			[]string{"code:make:all:\n\tgo build\n\tgo test"},
+		},
+		{
+			"a nested fence is dedented with the rest",
+			"  ````md\n  ```go\n  x := 1\n  ```\n  ````",
+			[]string{"code:md:```go\nx := 1\n```"},
+		},
+		{
+			"mid-stream",
+			"1. Like so:\n   ```go\n   x := 1\n   if x > 0 {",
+			[]string{"prose:1. Like so:", "code:go:x := 1\nif x > 0 {"},
+		},
+		{
+			"an unindented fence leaves its body alone",
+			"```yaml\n  key:\n    - value\n```",
+			[]string{"code:yaml:  key:\n    - value"},
+		},
+		{
+			"each block by its own fence",
+			"  ```\n  a\n  ```\n```\n  b\n```",
+			[]string{"code::a", "code::  b"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := describe(splitFences(c.text))
+			if strings.Join(got, " | ") != strings.Join(c.want, " | ") {
+				t.Errorf("segments:\n got %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+// What that is for: copying a block out of a list item gives the code, not
+// the code pushed over by the list.
+func TestCopiedBlockFromAListItemIsNotIndented(t *testing.T) {
+	var held string
+	fakeClipboard(t,
+		func(text string) error { held = text; return nil },
+		func() (string, error) { return held, nil },
+	)
+
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleAssistant,
+		Content: "1. Create the file:\n\n    ```go\n    func main() {\n        run()\n    }\n    ```\n\n2. Build it."})
+	m.rebuildCache()
+	m.refreshViewport(true)
+
+	m.copyLastCodeBlock()
+
+	if want := "func main() {\n    run()\n}"; held != want {
+		t.Errorf("copied %q, want %q", held, want)
+	}
+	pane := stripANSI(strings.Join(m.paneLines, "\n"))
+	if !strings.Contains(pane, "func main() {") {
+		t.Fatalf("code missing from the render:\n%s", pane)
+	}
+	// The body's left edge is where an unindented block's would be.
+	flat := readyModel(t)
+	flat.sess.Append(client.Message{Role: client.RoleAssistant, Content: "```go\nfunc main() {\n    run()\n}\n```"})
+	flat.rebuildCache()
+	flat.refreshViewport(true)
+	column := func(m *Model) int {
+		for _, line := range m.paneLines {
+			if plain := ansi.Strip(line); strings.Contains(plain, "func main() {") {
+				return strings.Index(plain, "func main() {")
+			}
+		}
+		return -1
+	}
+	if got, want := column(m), column(flat); got != want {
+		t.Errorf("block from the list item starts at column %d, an unindented one at %d", got, want)
+	}
+}
+
+// The body goes back inside a fence for the renderer, and that fence must be
+// one the body cannot close.
+func TestWrapInFenceOutgrowsTheBody(t *testing.T) {
+	cases := map[string]string{
+		"a := 1":                "```go\na := 1\n```",
+		"```\nx\n```":           "````go\n```\nx\n```\n````",
+		"`````\nx":              "``````go\n`````\nx\n``````",
+		"~~~~\nx\n~~~~":         "```go\n~~~~\nx\n~~~~\n```", // tildes cannot close backticks
+		"say ``` in a sentence": "```go\nsay ``` in a sentence\n```",
+	}
+	for body, want := range cases {
+		if got := wrapInFence("go", body); got != want {
+			t.Errorf("wrapInFence(%q) = %q, want %q", body, got, want)
+		}
+	}
+	if got := wrapInFence("a`b", "x"); got != "```\nx\n```" {
+		t.Errorf("a language no backtick fence can carry was kept: %q", got)
+	}
+}
+
+// End to end: a reply that shows a fenced block inside a fenced block is one
+// block — one header, one entry to copy, whole — and the block after it keeps
+// its number.
+func TestNestedFenceIsOneBlockToRenderAndCopy(t *testing.T) {
+	m := readyModel(t)
+	inner := "```go\nfmt.Println(1)\n```"
+	m.sess.Append(client.Message{Role: client.RoleAssistant,
+		Content: "Write it like this:\n````markdown\n" + inner + "\n````\nThen run:\n```sh\ngo run .\n```"})
+	m.rebuildCache()
+	m.refreshViewport(true)
+
+	blocks := m.collectCodeBlocks()
+	if len(blocks) != 2 || countCodeBlocks(m.sess.Messages) != 2 {
+		t.Fatalf("blocks = %d (counted %d), want 2", len(blocks), countCodeBlocks(m.sess.Messages))
+	}
+	if blocks[0].body != inner {
+		t.Errorf("copy text of the nested block = %q, want %q", blocks[0].body, inner)
+	}
+	if blocks[1].body != "go run ." {
+		t.Errorf("the block after it = %q, want %q", blocks[1].body, "go run .")
+	}
+
+	headers := 0
+	for _, line := range m.paneLines {
+		if isCodeHeader(ansi.Strip(line)) {
+			headers++
+		}
+	}
+	if headers != 2 {
+		t.Errorf("rendered %d code headers, want 2 — click indexes would not match the blocks", headers)
+	}
+
+	pane := stripANSI(strings.Join(m.paneLines, "\n"))
+	if !strings.Contains(pane, "```go") || !strings.Contains(pane, "fmt.Println(1)") {
+		t.Errorf("the inner fence is not shown as code:\n%s", pane)
+	}
+	if strings.Contains(pane, "````") {
+		t.Errorf("the wrapper fence leaked into the render:\n%s", pane)
+	}
+}
+
 func TestCodeBlocksRenderWithACopyHeader(t *testing.T) {
 	m := readyModel(t)
 	out := stripANSI(m.renderRichText("Here:\n\n```go\nfmt.Println(1)\n```\n\nDone."))
@@ -128,6 +364,9 @@ func TestClickTranscriptHitsOnlyTheCopyControl(t *testing.T) {
 	}
 	if !strings.Contains(m.status, "copied code block") {
 		t.Errorf("status = %q, want a copy confirmation", m.status)
+	}
+	if got := testClip.last(); got != "a := 1" {
+		t.Errorf("clipboard holds %q, want the block's code", got)
 	}
 }
 
