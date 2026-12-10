@@ -35,11 +35,13 @@ type graphRow struct {
 	sum    bool // label is a model summary rather than an excerpt
 }
 
-// graphSumMsg delivers one node's summary from the graphing model.
+// graphSumMsg delivers one node's summary from the graphing model. gen is the
+// summarization chain that asked for it (see Model.graphGen).
 type graphSumMsg struct {
 	id  string
 	sum string
 	err error
+	gen int
 }
 
 // graphHeaderRows / graphFooterRows frame the tree window.
@@ -79,9 +81,13 @@ func (m *Model) openGraph() tea.Cmd {
 
 func (m *Model) closeGraph() {
 	m.graphOpen = false
-	// The chain stops scheduling itself once the view is gone; leaving busy
-	// state set would strand the next /graph in a fake "summarizing".
+	// The chain ends with the view; leaving busy state set would strand the
+	// next /graph in a fake "summarizing". Retiring its generation is what
+	// actually ends it: a request may still be in flight, and its answer must
+	// not find a chain to carry on — least of all the one a reopened graph
+	// has started since.
 	m.graphBusy = false
+	m.graphGen++
 }
 
 // buildGraphRows flattens the tree into drawable lines. Single children
@@ -182,6 +188,7 @@ func (m *Model) startSummaries() tea.Cmd {
 		return nil
 	}
 	m.graphBusy = true
+	m.graphGen++
 	m.graphDone = 0
 	m.graphTotal = missing
 	return m.summarizeNext()
@@ -204,13 +211,14 @@ func (m *Model) summarizeNext() tea.Cmd {
 
 	c := m.client
 	model := m.graphModelName()
+	gen := m.graphGen
 	id, content, role := target.ID, target.Msg.Content, target.Msg.Role
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 
 		sum, err := summarize(ctx, c, model, role, content)
-		return graphSumMsg{id: id, sum: sum, err: err}
+		return graphSumMsg{id: id, sum: sum, err: err, gen: gen}
 	}
 }
 
@@ -287,14 +295,28 @@ func firstSentenceLine(s string) string {
 	return ""
 }
 
-// handleGraphSum records one finished summary and schedules the next while
-// the view is open.
+// handleGraphSum records one finished summary and, when it belongs to the
+// chain in progress, schedules the next.
+//
+// An answer can outlive its chain: closing the graph does not recall the
+// request in flight. When that answer was allowed to schedule a successor,
+// closing and reopening the graph left two chains running side by side —
+// each asking the one Ollama instance to summarize, which is exactly what
+// "one request at a time" exists to prevent.
 func (m *Model) handleGraphSum(msg graphSumMsg) tea.Cmd {
+	current := msg.gen == m.graphGen
 	if msg.err != nil {
+		if !current {
+			return nil // a failure in a chain nobody is waiting on
+		}
 		m.graphBusy = false
 		return m.setStatus("summarizing failed: "+msg.err.Error(), true)
 	}
-	if node, ok := m.sess.Tree[msg.id]; ok {
+
+	// The work is done and still valid — a node's content never changes — so
+	// a late answer is kept too, unless a newer chain got there first.
+	recorded := false
+	if node, ok := m.sess.Tree[msg.id]; ok && (current || node.Sum == "") {
 		sum := msg.sum
 		if sum == "" {
 			// The model said nothing usable; fall back to the excerpt and
@@ -302,17 +324,24 @@ func (m *Model) handleGraphSum(msg graphSumMsg) tea.Cmd {
 			sum = excerpt(node.Msg.Content)
 		}
 		node.Sum = sum
+		recorded = true
 	}
-	m.graphDone++
 
-	saveCmd := m.persist()
-	if !m.graphOpen {
-		// The user left; finish bookkeeping but stop burning the server.
-		m.graphBusy = false
-		return saveCmd
+	if !current {
+		// Kept, but not counted and not continued: the progress line and the
+		// next request both belong to whichever chain is running now.
+		if !recorded {
+			return nil
+		}
+		if m.graphOpen {
+			m.buildGraphRows()
+		}
+		return m.persist()
 	}
+
+	m.graphDone++
 	m.buildGraphRows()
-	return tea.Batch(saveCmd, m.summarizeNext())
+	return tea.Batch(m.persist(), m.summarizeNext())
 }
 
 // resummarize throws every summary away and refills them with the current

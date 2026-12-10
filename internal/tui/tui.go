@@ -103,6 +103,10 @@ type Model struct {
 	graphBusy  bool
 	graphDone  int
 	graphTotal int
+	// graphGen numbers the summarization chains. It moves on whenever one
+	// starts or the graph closes, so an answer still in flight from an
+	// earlier chain cannot continue it alongside the current one.
+	graphGen int
 
 	// blockSeq numbers code blocks as the transcript renders; copiedBlock is
 	// the one whose control reads "copied!" until the flash expires, and
