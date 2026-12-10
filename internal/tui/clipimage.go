@@ -175,12 +175,27 @@ func psQuote(s string) string {
 // openInViewer hands a file to the platform's opener — the full-resolution
 // counterpart to the half-block preview in the popup.
 func openInViewer(path string) error {
+	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", path).Start()
+		cmd = exec.Command("open", path)
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", path).Start()
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
 	default:
-		return exec.Command("xdg-open", path).Start()
+		cmd = exec.Command("xdg-open", path)
 	}
+	return startAndReap(cmd)
+}
+
+// startAndReap launches a command that is meant to outlive the call. It is
+// not waited on here — an opener may stay up as long as the viewer does — but
+// it must be waited on by someone: a child that is never reaped stays in the
+// process table as a zombie for the rest of the session, one for every image
+// opened.
+func startAndReap(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
