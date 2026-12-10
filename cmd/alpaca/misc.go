@@ -273,12 +273,14 @@ func runProfiles(args []string) error {
 		return listProfiles()
 	}
 
-	profiles, err := config.LoadProfiles()
-	if err != nil {
-		return err
-	}
-
 	switch args[0] {
+	case "help", "--help", "-help", "-h":
+		// profiles takes subcommands rather than flags, so there is no flag
+		// set to notice a request for help; without this it was answered with
+		// `unknown subcommand "--help"`.
+		profilesUsage()
+		return errHelp
+
 	case "list":
 		return listProfiles()
 
@@ -299,6 +301,10 @@ func runProfiles(args []string) error {
 
 	case "default":
 		if len(args) < 2 {
+			profiles, err := config.LoadProfiles()
+			if err != nil {
+				return err
+			}
 			fmt.Println(profiles.Default)
 			return nil
 		}
@@ -317,6 +323,19 @@ func runProfiles(args []string) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q (try list, remove, default)", args[0])
 	}
+}
+
+func profilesUsage() {
+	fmt.Fprint(os.Stderr, strings.TrimLeft(`
+alpaca profiles — manage saved servers
+
+  alpaca profiles                 list them; * marks the default
+  alpaca profiles list            the same
+  alpaca profiles remove NAME     forget a server (also: rm)
+  alpaca profiles default         print the default server's name
+  alpaca profiles default NAME    make NAME the default
+
+`, "\n"))
 }
 
 func listProfiles() error {

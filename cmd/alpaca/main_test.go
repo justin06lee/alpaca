@@ -130,6 +130,17 @@ func runAlpaca(t *testing.T, bin string, args ...string) (int, string) {
 func TestHelpSucceedsAndBadFlagsAreReportedOnce(t *testing.T) {
 	bin := buildAlpaca(t)
 
+	// profiles has subcommands instead of flags, so only its help applies.
+	for _, arg := range []string{"--help", "-h", "help"} {
+		code, stderr := runAlpaca(t, bin, "profiles", arg)
+		if code != 0 {
+			t.Errorf("alpaca profiles %s exited %d, want 0", arg, code)
+		}
+		if strings.Contains(stderr, "unknown subcommand") || !strings.Contains(stderr, "alpaca profiles remove") {
+			t.Errorf("alpaca profiles %s did not print its usage:\n%s", arg, stderr)
+		}
+	}
+
 	for _, command := range []string{"serve", "chat", "link", "ask", "models", "status", "discover"} {
 		code, stderr := runAlpaca(t, bin, command, "--help")
 		if code != 0 {
