@@ -245,6 +245,11 @@ carrying base64 `data:` image URLs. Remote image URLs are refused rather than
 fetched — fetching them would turn the gateway into an SSRF proxy into your
 network.
 
+Replies carry the answer only. A reasoning model's thinking is left out,
+whether Ollama reports it separately or the model writes it inline in a
+`<think>…</think>` block at the head of its reply — so it is not shown, not
+saved with the chat, and not sent back to the model on later turns.
+
 ## The chat interface
 
 | Key | Action |
