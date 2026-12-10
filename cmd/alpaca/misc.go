@@ -102,13 +102,30 @@ With nothing linked, ask uses the local daemon on its own.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	err = c.Chat(ctx, req, func(ch client.Chunk) error {
+	return printReply(os.Stdout, func(onChunk func(client.Chunk) error) error {
+		return c.Chat(ctx, req, onChunk)
+	})
+}
+
+// printReply writes a streamed reply to w as it arrives, then ends the line.
+//
+// The newline is only owed when something was printed. A call that fails
+// before the first token used to leave a lone newline behind: an empty line
+// for whatever was reading the pipe, and a one-byte file after
+// `alpaca ask … > out.txt`. A reply that breaks off partway still has its
+// line ended, so the error that follows starts on its own.
+func printReply(w io.Writer, chat func(onChunk func(client.Chunk) error) error) error {
+	wrote := false
+	err := chat(func(ch client.Chunk) error {
 		if ch.Content != "" {
-			fmt.Print(ch.Content)
+			fmt.Fprint(w, ch.Content)
+			wrote = true
 		}
 		return nil
 	})
-	fmt.Println()
+	if wrote {
+		fmt.Fprintln(w)
+	}
 	return err
 }
 
