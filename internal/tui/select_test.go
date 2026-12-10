@@ -67,6 +67,9 @@ func TestDragSelectsAndCopiesWhatIsOnScreen(t *testing.T) {
 	if !strings.Contains(m.status, "copied selection") {
 		t.Errorf("status = %q, want a copy confirmation", m.status)
 	}
+	if got := testClip.last(); got != "General Kenobi." {
+		t.Errorf("clipboard holds %q, want exactly what was highlighted", got)
+	}
 	// The highlight survives the release as proof of what was copied.
 	if !m.sel.active || m.sel.dragging {
 		t.Errorf("selection after release: active=%v dragging=%v, want active only", m.sel.active, m.sel.dragging)
@@ -95,6 +98,9 @@ func TestSelectionCountsCharactersNotBytes(t *testing.T) {
 	}
 	if m.status != "copied selection · 8 chars" {
 		t.Errorf("status = %q, want %q", m.status, "copied selection · 8 chars")
+	}
+	if got := testClip.last(); got != text {
+		t.Errorf("clipboard holds %q, want %q", got, text)
 	}
 }
 

@@ -234,6 +234,9 @@ func TestStatusCountsCharactersNotBytes(t *testing.T) {
 	if m.status != "copied 5 characters" {
 		t.Errorf("status = %q, want %q", m.status, "copied 5 characters")
 	}
+	if got := testClip.last(); got != "日本語です" {
+		t.Errorf("clipboard holds %q, want the reply", got)
+	}
 }
 
 // The profile documents its System field as the user's last choice for the

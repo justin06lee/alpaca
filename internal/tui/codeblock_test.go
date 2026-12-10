@@ -365,6 +365,9 @@ func TestClickTranscriptHitsOnlyTheCopyControl(t *testing.T) {
 	if !strings.Contains(m.status, "copied code block") {
 		t.Errorf("status = %q, want a copy confirmation", m.status)
 	}
+	if got := testClip.last(); got != "a := 1" {
+		t.Errorf("clipboard holds %q, want the block's code", got)
+	}
 }
 
 // findHeader returns the pane line index of the first code header.
