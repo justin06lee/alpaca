@@ -30,7 +30,8 @@ func NewDemo() (*Client, func(), error) {
 	}
 
 	srv := &http.Server{Handler: demoHandler(), ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(listener)
+	// Nothing waits on the demo server; stop below is how it ends.
+	go func() { _ = srv.Serve(listener) }()
 
 	stop := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -92,7 +93,8 @@ func demoHandler() http.Handler {
 		var req struct {
 			Query string `json:"query"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		// A body that does not parse just searches for nothing; this is a demo.
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		writeDemoJSON(w, map[string]any{
 			"query": req.Query, "provider": "demo",
 			"results": demoSearchResults(req.Query),
