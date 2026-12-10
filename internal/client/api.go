@@ -68,6 +68,24 @@ type Model struct {
 	Family        string `json:"family"`
 }
 
+// HumanBytes renders a model's size for a listing, in SI units to one decimal.
+// A size the server did not report comes out as a dash.
+func HumanBytes(n int64) string {
+	if n <= 0 {
+		return "-"
+	}
+	const unit = 1000
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for n/div >= unit && exp < 3 {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGT"[exp])
+}
+
 // Info describes the connected server.
 type Info struct {
 	ID      string `json:"id"`

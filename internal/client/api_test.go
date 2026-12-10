@@ -285,3 +285,29 @@ func TestParseSSEAcceptsDataWithoutASpace(t *testing.T) {
 		t.Errorf("error = %v, want the error frame surfaced without the space too", err)
 	}
 }
+
+func TestHumanBytes(t *testing.T) {
+	cases := []struct {
+		in   int64
+		want string
+	}{
+		{0, "-"}, // a size the server did not report
+		{-1, "-"},
+		{1, "1 B"},
+		{512, "512 B"},
+		{999, "999 B"},
+		{1000, "1.0 kB"},
+		{1500, "1.5 kB"},
+		{999_999, "1000.0 kB"},
+		{1_000_000, "1.0 MB"},
+		{2_019_393_189, "2.0 GB"},
+		{4_683_087_519, "4.7 GB"},
+		{1_000_000_000_000, "1.0 TB"},
+		{5_000_000_000_000_000, "5000.0 TB"}, // TB is the largest unit
+	}
+	for _, tc := range cases {
+		if got := HumanBytes(tc.in); got != tc.want {
+			t.Errorf("HumanBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
