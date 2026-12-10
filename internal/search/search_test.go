@@ -175,6 +175,44 @@ func TestLongErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
 	}
 }
 
+// An error page need not be UTF-8 at all. Quoted raw, its bytes would put
+// invalid text into an error that is logged, shown to the user, and handed to
+// the model.
+func TestNonUTF8ErrorBodyIsMadeValid(t *testing.T) {
+	// "Erreur interne : le service a échoué" in Latin-1, where é is the single
+	// byte 0xE9 — not a valid UTF-8 sequence on its own.
+	const latin1 = "Erreur interne : le service a \xe9chou\xe9. "
+
+	for name, page := range map[string]string{
+		"short": latin1,
+		"long":  strings.Repeat(latin1, 20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSearx(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, page)
+			})
+
+			_, err := p.Search(context.Background(), "q", 5)
+			if err == nil {
+				t.Fatal("Search succeeded against a 500")
+			}
+			msg := err.Error()
+			if !utf8.ValidString(msg) {
+				t.Errorf("error carries invalid UTF-8: %q", msg)
+			}
+			// The readable part survives, and the unreadable bytes are marked
+			// rather than silently removed.
+			if !strings.Contains(msg, "Erreur interne : le service a \uFFFDchou\uFFFD") {
+				t.Errorf("error = %q, want the excerpt with its bad bytes replaced", msg)
+			}
+			if name == "long" && !strings.HasSuffix(msg, "…") {
+				t.Errorf("truncated excerpt should be marked: %q", msg)
+			}
+		})
+	}
+}
+
 // A result page is small. Whatever is on the other end of the url must not be
 // able to make the gateway read an unbounded body into memory.
 func TestOversizedResponseIsRefused(t *testing.T) {

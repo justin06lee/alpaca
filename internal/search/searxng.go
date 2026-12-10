@@ -138,7 +138,11 @@ func (s *SearXNG) Search(ctx context.Context, query string, limit int) ([]Result
 // outright saves a long detour through the instance's documentation.
 func (s *SearXNG) describeFailure(resp *http.Response) error {
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	body := strings.TrimSpace(string(snippet))
+	// An error page is whatever the instance, or a proxy in front of it, felt
+	// like sending — Latin-1 as readily as UTF-8. Bytes that are not valid
+	// UTF-8 are replaced rather than dropped, so the excerpt still shows that
+	// something was there.
+	body := strings.ToValidUTF8(strings.TrimSpace(string(snippet)), "\uFFFD")
 
 	switch resp.StatusCode {
 	case http.StatusForbidden:
