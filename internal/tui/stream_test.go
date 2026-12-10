@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +149,125 @@ func TestFailingToOpenAChatLeavesTheReplyRunning(t *testing.T) {
 	}
 	if m.sess.ID != oldID || !m.streaming || m.streamBuf != "half an ans" {
 		t.Errorf("a failed open disturbed the reply: streaming %v, buf %q", m.streaming, m.streamBuf)
+	}
+}
+
+// blockSaving makes saving one session fail while the rest of the store goes
+// on working: a directory squats on the session's file name, so the rename
+// that installs a save has nowhere to land. Other chats still load, which a
+// wholly broken store would not allow, and it fails the same for root.
+func blockSaving(t *testing.T, id string) {
+	t.Helper()
+	squat := filepath.Join(os.Getenv("ALPACA_HOME"), "sessions", id+".json")
+	if err := os.MkdirAll(squat, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(squat, "occupied"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantKept checks the chat that could not be saved is still the one open.
+func wantKept(t *testing.T, m *Model, id string, epoch int, want ...string) {
+	t.Helper()
+	if m.sess.ID != id {
+		t.Fatalf("the unsaved chat was swapped away: now %q, want %q", m.sess.ID, id)
+	}
+	var got []string
+	for _, msg := range m.sess.Messages {
+		got = append(got, msg.Role+": "+msg.Content)
+	}
+	if strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("chat holds %q, want %q", got, want)
+	}
+	if len(m.rendered) != len(m.sess.Messages) {
+		t.Errorf("%d messages rendered for %d in the chat", len(m.rendered), len(m.sess.Messages))
+	}
+	if !m.statusErr || !strings.Contains(m.status, "could not save session") {
+		t.Errorf("status = %q (err=%v), want the failed save showing", m.status, m.statusErr)
+	}
+	if m.convEpoch != epoch {
+		t.Errorf("conversation epoch moved from %d to %d though the conversation did not change", epoch, m.convEpoch)
+	}
+}
+
+// A chat that cannot be saved exists only in memory. Starting a new one used
+// to replace it regardless: the error on the status bar described a loss
+// that had, by then, already happened.
+func TestNewChatIsRefusedWhenTheCurrentOneCannotBeSaved(t *testing.T) {
+	m := midReply(t)
+	id, epoch := m.sess.ID, m.convEpoch
+	blockSaving(t, id)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+
+	// The reply in progress was settled into the chat, which is still here.
+	if m.streaming {
+		t.Error("still streaming after ctrl+n")
+	}
+	wantKept(t, m, id, epoch, "user: hi", "assistant: half an ans")
+
+	// Nothing is lost by trying again, and it goes through once saving works.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+	wantKept(t, m, id, epoch, "user: hi", "assistant: half an ans")
+
+	if err := os.RemoveAll(filepath.Join(os.Getenv("ALPACA_HOME"), "sessions", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+	if m.sess.ID == id || !m.sess.Empty() || m.status != "new chat" {
+		t.Fatalf("ctrl+n did not start a new chat once saving worked: status %q", m.status)
+	}
+	if m.convEpoch == epoch {
+		t.Error("conversation epoch did not move with the new chat")
+	}
+	wantSaved(t, m, id, "user: hi", "assistant: half an ans")
+}
+
+// The same for opening a saved chat: the one on screen is not given up until
+// it is safely on disk.
+func TestOpeningAChatIsRefusedWhenTheCurrentOneCannotBeSaved(t *testing.T) {
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "not saved anywhere yet"})
+	m.cacheLast()
+	id, epoch := m.sess.ID, m.convEpoch
+
+	other := session.New("llama3.2:latest", "test")
+	other.Append(client.Message{Role: client.RoleUser, Content: "an older question"})
+	if err := m.store.Save(other); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	blockSaving(t, id)
+
+	open := func() {
+		m.pick = newPicker(pickerSession, "Saved chats", []pickerItem{{id: other.ID, title: "older"}})
+		m.mode = pickerSession
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	open()
+	wantKept(t, m, id, epoch, "user: not saved anywhere yet")
+
+	if err := os.RemoveAll(filepath.Join(os.Getenv("ALPACA_HOME"), "sessions", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	if m.sess.ID != other.ID || m.status != "opened: older" {
+		t.Fatalf("the saved chat did not open once saving worked: status %q", m.status)
+	}
+	wantSaved(t, m, id, "user: not saved anywhere yet")
+}
+
+// An empty chat has nothing to lose, so nothing about the disk can hold it:
+// the store does not even try to write one.
+func TestEmptyChatSwapsFreelyWhateverTheDisk(t *testing.T) {
+	m := readyModel(t)
+	id := m.sess.ID
+	breakStore(t)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+
+	if m.sess.ID == id || m.statusErr || m.status != "new chat" {
+		t.Errorf("an empty chat was held back: status %q (err=%v)", m.status, m.statusErr)
 	}
 }
 

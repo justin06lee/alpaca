@@ -81,6 +81,14 @@ func (m *Model) newSession() tea.Cmd {
 	// committed there before the session is swapped out from under it.
 	settleCmd := m.settleStream()
 	saveCmd := m.persist()
+	// A chat that could not be written is not archived, it is about to be
+	// lost — so it stays on screen. Replacing it anyway left an error on the
+	// status bar describing a loss that had already happened; this way the
+	// disk can be seen to and ctrl+n tried again, or the text copied out.
+	// An empty chat has nothing to save and never lands here.
+	if saveCmd != nil {
+		return tea.Batch(settleCmd, saveCmd)
+	}
 
 	model, system := m.sess.Model, m.sess.System
 	m.sess = session.New(model, m.profileName)
@@ -93,7 +101,7 @@ func (m *Model) newSession() tea.Cmd {
 	m.lastElapsed = 0
 	m.refreshViewport(true)
 
-	return tea.Batch(settleCmd, m.statusAfterSave(saveCmd, "new chat"))
+	return tea.Batch(settleCmd, m.setStatus("new chat", false))
 }
 
 func (m *Model) openModelPicker() tea.Cmd {
@@ -192,6 +200,11 @@ func (m *Model) choosePicked() tea.Cmd {
 		// being opened.
 		settleCmd := m.settleStream()
 		saveCmd := m.persist()
+		// As in newSession: a chat that could not be saved is not swapped
+		// away, since memory is the only place it still exists.
+		if saveCmd != nil {
+			return tea.Batch(settleCmd, saveCmd)
+		}
 		m.sess = loaded
 		m.convEpoch++
 		m.editFrom = -1
@@ -200,7 +213,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		m.rebuildCache()
 		m.refreshViewport(true)
 		m.viewport.GotoBottom()
-		return tea.Batch(settleCmd, m.statusAfterSave(saveCmd, "opened: "+item.title))
+		return tea.Batch(settleCmd, m.setStatus("opened: "+item.title, false))
 	}
 	return nil
 }
