@@ -32,15 +32,43 @@ type mdSegment struct {
 	body string
 }
 
+// fenceRun reads the code fence a line starts with: which character it is
+// made of, how many of them, and whatever follows the run. A line that does
+// not start with at least three backticks or tildes reports a count of zero.
+func fenceRun(line string) (char byte, count int, rest string) {
+	trimmed := strings.TrimLeft(line, " ")
+	if trimmed == "" || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, ""
+	}
+	char = trimmed[0]
+	for count < len(trimmed) && trimmed[count] == char {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, ""
+	}
+	return char, count, trimmed[count:]
+}
+
 // splitFences cuts markdown at its code fences. An unterminated fence — which
 // is what a reply looks like mid-stream — is treated as code to the end, so a
 // block renders as a block from its first token rather than flashing in as
 // prose and reflowing.
+//
+// A block is closed only by the fence that opened it, by CommonMark's rule:
+// the same character, at least as many of them, and nothing after. Treating
+// every fence-looking line as a toggle broke exactly the replies that most
+// need a block to hold together — a model showing markdown about code fences
+// wraps it in four backticks, and the three-backtick line inside flipped the
+// rest of the block to prose, shifted the numbering every block after it is
+// copied by, and cut the copied text short.
 func splitFences(text string) []mdSegment {
 	var segs []mdSegment
 	var buf []string
 	inCode := false
 	lang := ""
+	var openChar byte
+	openLen := 0
 
 	flush := func() {
 		body := strings.Join(buf, "\n")
@@ -53,26 +81,56 @@ func splitFences(text string) []mdSegment {
 	}
 
 	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimLeft(line, " ")
-		isFence := strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")
-		if !isFence {
+		char, count, rest := fenceRun(line)
+		switch {
+		case count == 0:
 			buf = append(buf, line)
-			continue
-		}
-		flush()
-		if !inCode {
+
+		case inCode:
+			if char != openChar || count < openLen || strings.TrimSpace(rest) != "" {
+				buf = append(buf, line) // some other fence: part of the code
+				continue
+			}
+			flush()
+			inCode = false
+
+		// A backtick fence cannot have a backtick in its info string; a line
+		// like that is inline code that happens to start the line.
+		case char == '`' && strings.Contains(rest, "`"):
+			buf = append(buf, line)
+
+		default:
+			flush()
+			inCode, openChar, openLen = true, char, count
 			// The info string may carry more than the language; the first
 			// field is the part chroma understands.
-			fields := strings.Fields(strings.TrimLeft(trimmed, "`~"))
 			lang = ""
-			if len(fields) > 0 {
+			if fields := strings.Fields(rest); len(fields) > 0 {
 				lang = fields[0]
 			}
 		}
-		inCode = !inCode
 	}
 	flush()
 	return segs
+}
+
+// wrapInFence puts a code block's body back inside a backtick fence for the
+// markdown renderer, choosing one the body cannot close: longer than any run
+// of backticks that starts a line of it.
+func wrapInFence(lang, body string) string {
+	width := 3
+	for _, line := range strings.Split(body, "\n") {
+		if char, count, _ := fenceRun(line); char == '`' && count >= width {
+			width = count + 1
+		}
+	}
+	// A tilde fence's info string may hold a backtick; a backtick fence's may
+	// not, and the renderer would stop seeing a fence at all.
+	if strings.Contains(lang, "`") {
+		lang = ""
+	}
+	fence := strings.Repeat("`", width)
+	return fence + lang + "\n" + body + "\n" + fence
 }
 
 // renderRichText renders a model-side message, framing every fenced code
@@ -128,7 +186,7 @@ func (m *Model) renderCodeBlock(seg mdSegment) string {
 
 	// The fence goes back around the body so glamour applies its syntax
 	// highlighting; the frame drawn here is only the furniture around it.
-	body := m.renderMarkdown("```" + seg.lang + "\n" + seg.body + "\n```")
+	body := m.renderMarkdown(wrapInFence(seg.lang, seg.body))
 	footer := styleFaint.Render(strings.Repeat("─", maxInt(1, width)))
 
 	// Glamour leaves a padded blank line under the header; the extra newline
