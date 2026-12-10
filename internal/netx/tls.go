@@ -245,6 +245,15 @@ func PinnedClientConfig(fingerprint string) *tls.Config {
 		InsecureSkipVerify: true, //nolint:gosec // replaced by the pin below
 		MinVersion:         tls.VersionTLS12,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			// No pin means nothing to check the certificate against, and with
+			// the default checks off that must never read as "accept". It is
+			// refused like any other failure, but named for what it is: a
+			// profile linked without a fingerprint, not a changed certificate
+			// or an attack, which is what the mismatch below would claim.
+			if len(want) == 0 {
+				return errors.New("this profile has no certificate fingerprint to verify the server against; " +
+					"re-link with a fresh connect string from `alpaca serve`")
+			}
 			if len(rawCerts) == 0 {
 				return fmt.Errorf("server presented no certificate")
 			}

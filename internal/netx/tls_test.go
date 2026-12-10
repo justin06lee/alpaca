@@ -170,6 +170,36 @@ func TestPinnedClientConfigAcceptsOpensslFormat(t *testing.T) {
 	resp.Body.Close()
 }
 
+// A profile linked from a connect string that carried no fingerprint has
+// nothing to pin. TLS must still be refused — an unpinned certificate is never
+// acceptable — but the error used to be the mismatch one, with a blank
+// "expected" line and a warning about interception that was simply untrue.
+func TestPinnedClientConfigWithoutAPinRefusesHonestly(t *testing.T) {
+	addr, _ := serveBoth(t)
+
+	// The second form is what a pin of only separators normalizes to.
+	for _, pin := range []string{"", " : : "} {
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: PinnedClientConfig(pin)}}
+
+		resp, err := client.Get("https://" + addr + "/")
+		if err == nil {
+			resp.Body.Close()
+			t.Fatalf("pin %q: request succeeded with no fingerprint to verify against", pin)
+		}
+		if !strings.Contains(err.Error(), "no certificate fingerprint") {
+			t.Errorf("pin %q: error = %v, want it to say the profile has no fingerprint", pin, err)
+		}
+		if !strings.Contains(err.Error(), "re-link") {
+			t.Errorf("pin %q: error = %v, want it to say how to fix it", pin, err)
+		}
+		for _, alarm := range []string{"mismatch", "intercepting"} {
+			if strings.Contains(err.Error(), alarm) {
+				t.Errorf("pin %q: error = %v, must not cry %q when there was no pin to mismatch", pin, err, alarm)
+			}
+		}
+	}
+}
+
 func TestMissingSANs(t *testing.T) {
 	dir := t.TempDir()
 	id, err := CreateIdentity(dir, []string{"127.0.0.1", "example.local"})
