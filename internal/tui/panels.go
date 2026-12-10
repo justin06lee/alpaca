@@ -74,16 +74,29 @@ func (m *Model) sessionSidebar(base string) string {
 // falling back to the whole screen when the terminal is too small for a panel.
 func (m *Model) helpOverlay(base string) string {
 	content := helpContent()
-	rows := strings.Count(content, "\n") + 1
-	outer := minInt(m.width-8, 68)
-
-	if m.width < 56 || m.height < rows+4 {
-		return lipgloss.NewStyle().Width(m.width).Render(content)
+	fullScreen := func() string { return lipgloss.NewStyle().Width(m.width).Render(content) }
+	if m.width < 56 {
+		return fullScreen()
 	}
 
+	// As wide as its longest row whenever the terminal has the room. At a
+	// fixed width the longer descriptions wrapped onto second lines, and the
+	// panel came out taller than the row count it had been positioned by.
+	outer := minInt(m.width-8, lipgloss.Width(content)+4)
 	popup := panel(content, outer)
+
+	// Measured as rendered, because on a narrower terminal rows still wrap.
+	// The panel sits at row 1 or lower, so it needs its own height and that
+	// one row; positioned by a count that missed the wrapped lines, its last
+	// rows — the hint that any key closes it among them — fell off the
+	// bottom of the screen.
+	rows := lipgloss.Height(popup)
+	if m.height < rows+1 {
+		return fullScreen()
+	}
+
 	x := (m.width - outer) / 2
-	y := maxInt(1, (m.height-(rows+2))/2)
+	y := maxInt(1, (m.height-rows)/2)
 	return overlay(base, popup, x, y)
 }
 
