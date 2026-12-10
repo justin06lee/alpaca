@@ -569,16 +569,25 @@ func TestModelListStaysQuietWhenThereIsNothingToFlag(t *testing.T) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-func TestHumanBytes(t *testing.T) {
-	cases := map[int64]string{
-		512:        "512 B",
-		2019393189: "2.0 GB",
-		1500:       "1.5 kB",
+// The model picker describes each model by what the server reported about it,
+// size included, and marks the one in use.
+func TestModelPickerDescribesEachModel(t *testing.T) {
+	m := newTestModel(t)
+	m.models = []client.Model{
+		{ID: "llama3.2:latest", ParameterSize: "3.2B", Quantization: "Q4_K_M", Size: 2019393189},
+		{ID: "mystery:latest"}, // a server that reported nothing about it
 	}
-	for in, want := range cases {
-		if got := humanBytes(in); got != want {
-			t.Errorf("humanBytes(%d) = %q, want %q", in, got, want)
-		}
+
+	m.openModelPicker()
+
+	if m.mode != pickerModel || len(m.pick.items) != 2 {
+		t.Fatalf("picker did not open on the two models: mode %v, %d items", m.mode, len(m.pick.items))
+	}
+	if got, want := m.pick.items[0].desc, "3.2B · Q4_K_M · 2.0 GB · current"; got != want {
+		t.Errorf("desc = %q, want %q", got, want)
+	}
+	if got := m.pick.items[1].desc; got != "" {
+		t.Errorf("desc = %q for a model with nothing reported, want it empty", got)
 	}
 }
 

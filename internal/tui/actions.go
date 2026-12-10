@@ -111,7 +111,7 @@ func (m *Model) openModelPicker() tea.Cmd {
 			meta = append(meta, mod.Quantization)
 		}
 		if mod.Size > 0 {
-			meta = append(meta, humanBytes(mod.Size))
+			meta = append(meta, client.HumanBytes(mod.Size))
 		}
 		if mod.ID == m.sess.Model {
 			meta = append(meta, "current")
@@ -336,19 +336,6 @@ func (m *Model) stats() tea.Cmd {
 			m.lastElapsed.Round(time.Millisecond)))
 	}
 	return m.setStatus(strings.Join(parts, " · "), false)
-}
-
-func humanBytes(n int64) string {
-	const unit = 1000
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for n/div >= unit && exp < 3 {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGT"[exp])
 }
 
 func relativeTime(t time.Time) string {
