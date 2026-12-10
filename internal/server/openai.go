@@ -327,7 +327,7 @@ func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.C
 			return nil
 		})
 		if err != nil {
-			s.writeUpstreamError(w, err)
+			s.writeUpstreamError(w, r, err)
 			return
 		}
 
@@ -474,7 +474,11 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 	if err != nil {
 		if !started {
 			// Nothing has been committed yet, so a real status code is possible.
-			s.writeUpstreamError(w, err)
+			s.writeUpstreamError(w, r, err)
+			return
+		}
+		if s.clientGone(r) {
+			// Nobody is listening for an error frame or a terminator.
 			return
 		}
 		// Mid-stream failure. The client already has a 200, so the only honest
@@ -513,7 +517,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	models, err := s.opts.Ollama.Models(r.Context())
 	if err != nil {
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 	PromoteDefault(models, s.opts.DefaultModel)
@@ -592,7 +596,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	vectors, err := s.opts.Ollama.Embed(r.Context(), req.Model, req.Input)
 	if err != nil {
-		s.writeUpstreamError(w, err)
+		s.writeUpstreamError(w, r, err)
 		return
 	}
 
@@ -638,9 +642,29 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// clientGone reports whether the requester hung up or cancelled, noting it at
+// debug level.
+//
+// Cancelling the request context is how a client stops a generation — esc in
+// alpaca's own TUI does exactly that — and the upstream call then fails with
+// that context's error. That is the client's decision, not an Ollama failure:
+// it does not belong in the log as an error, and there is nobody left to read
+// an error body.
+func (s *Server) clientGone(r *http.Request) bool {
+	if r.Context().Err() == nil {
+		return false
+	}
+	s.log.Debug("client went away", "path", r.URL.Path)
+	return true
+}
+
 // writeUpstreamError translates an Ollama failure into a client-facing one,
 // preserving a 404 for an unknown model so clients can react to it specifically.
-func (s *Server) writeUpstreamError(w http.ResponseWriter, err error) {
+// A failure that is only the client hanging up is not reported at all.
+func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.clientGone(r) {
+		return
+	}
 	var apiErr *ollama.APIError
 	if errors.As(err, &apiErr) {
 		status := apiErr.Status

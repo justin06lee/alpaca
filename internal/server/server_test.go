@@ -1,6 +1,9 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/justin06lee/alpaca/internal/ollama"
 )
@@ -375,6 +380,264 @@ func TestStreamingFailureMidStreamEmitsErrorEvent(t *testing.T) {
 	if !sawError {
 		t.Errorf("mid-stream error was not reported to the client: %v", events)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Clients that hang up
+// ---------------------------------------------------------------------------
+
+// logBuffer collects the gateway's log for assertions. The gateway logs from
+// its own goroutines while the test reads, so access is locked.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitForRequestLog returns the log once the request record is in it. That
+// record is written after the handler returns, so everything the handler
+// logged is guaranteed to be there too.
+func (b *logBuffer) waitForRequestLog(t *testing.T) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out := b.String()
+		if strings.Contains(out, "msg=request") {
+			return out
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the request was never logged as finished:\n%s", out)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// newLoggedGateway is newGateway with the gateway's log captured, debug level
+// included.
+func newLoggedGateway(t *testing.T, daemon http.HandlerFunc) (string, *logBuffer) {
+	t.Helper()
+
+	upstream := httptest.NewServer(daemon)
+	t.Cleanup(upstream.Close)
+
+	client, err := ollama.New(upstream.URL)
+	if err != nil {
+		t.Fatalf("ollama.New: %v", err)
+	}
+
+	logs := &logBuffer{}
+	srv := New(Options{
+		Ollama: client, APIKey: testKey, ID: "server-id", Name: "test-box", Version: "test",
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+
+	gateway := httptest.NewServer(srv.Handler())
+	t.Cleanup(gateway.Close)
+	return gateway.URL, logs
+}
+
+// newStalledGateway fronts a daemon that is still working: it sends the given
+// frames, reports that the gateway's call arrived, and then holds the response
+// open until the gateway hangs up.
+func newStalledGateway(t *testing.T, frames ...string) (string, *logBuffer, <-chan struct{}) {
+	t.Helper()
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		// A server only notices its peer leaving once the request body has
+		// been read to the end.
+		io.Copy(io.Discard, r.Body)
+		for _, frame := range frames {
+			fmt.Fprint(w, frame+"\n")
+		}
+		if f, ok := w.(http.Flusher); ok && len(frames) > 0 {
+			f.Flush()
+		}
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	// Registered last so it runs first: closing the stub daemon waits for its
+	// handlers, and a test that failed early would otherwise leave one parked.
+	t.Cleanup(func() { close(release) })
+	return base, logs, reached
+}
+
+// assertQuietDeparture checks that a client hanging up was noted at debug level
+// and nowhere louder.
+func assertQuietDeparture(t *testing.T, log string) {
+	t.Helper()
+	for _, loud := range []string{"level=ERROR", "level=WARN"} {
+		if strings.Contains(log, loud) {
+			t.Errorf("a client hanging up was logged at %s:\n%s", loud, log)
+		}
+	}
+	if !strings.Contains(log, "client went away") {
+		t.Errorf("the departure was not noted at all:\n%s", log)
+	}
+}
+
+// Stopping a generation is an everyday action — esc in alpaca's own TUI — and
+// reaches the gateway as a cancelled request. It used to be reported as a
+// failed upstream call: an ERROR line and a 502 written to a dead connection.
+func TestClientHangingUpBeforeAnyReplyIsNotAnUpstreamFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"streaming chat", http.MethodPost, "/v1/chat/completions",
+			`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
+		{"buffered chat", http.MethodPost, "/v1/chat/completions",
+			`{"model":"m","messages":[{"role":"user","content":"hi"}]}`},
+		{"models", http.MethodGet, "/v1/models", ""},
+		{"embeddings", http.MethodPost, "/v1/embeddings", `{"model":"e","input":"x"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, logs, reached := newStalledGateway(t)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var body io.Reader
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req, err := http.NewRequestWithContext(ctx, tc.method, base+tc.path, body)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+testKey)
+
+			failed := make(chan error, 1)
+			go func() {
+				resp, err := http.DefaultClient.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+				failed <- err
+			}()
+
+			select {
+			case <-reached:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the gateway never called the daemon")
+			}
+			cancel()
+			if err := <-failed; err == nil {
+				t.Fatal("the request completed although it was cancelled")
+			}
+
+			log := logs.waitForRequestLog(t)
+			assertQuietDeparture(t, log)
+			if strings.Contains(log, "status=502") {
+				t.Errorf("a 502 was written for a client that had already left:\n%s", log)
+			}
+		})
+	}
+}
+
+// The same once tokens are flowing: there is nobody to send an error frame to,
+// and nothing went wrong that is worth a warning.
+func TestClientHangingUpMidStreamIsNotAStreamFailure(t *testing.T) {
+	base, logs, _ := newStalledGateway(t, `{"message":{"role":"assistant","content":"partial"},"done":false}`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions",
+		strings.NewReader(`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testKey)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("chat request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Read until the first token has arrived, so the hang-up lands mid-stream.
+	sawToken := false
+	scan := bufio.NewScanner(resp.Body)
+	for scan.Scan() {
+		if strings.Contains(scan.Text(), "partial") {
+			sawToken = true
+			break
+		}
+	}
+	if !sawToken {
+		t.Fatalf("the stream ended before its first token: %v", scan.Err())
+	}
+	cancel()
+
+	assertQuietDeparture(t, logs.waitForRequestLog(t))
+}
+
+// The quiet path is only for clients that left. With the client still there,
+// an upstream failure must stay as loud as it was.
+func TestGenuineUpstreamFailuresAreStillLogged(t *testing.T) {
+	t.Run("before the first token", func(t *testing.T) {
+		base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, "this is not a stream frame\n")
+		})
+
+		resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+			`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", resp.StatusCode)
+		}
+		var body errorBody
+		json.NewDecoder(resp.Body).Decode(&body)
+		if body.Error.Code != "ollama_unreachable" {
+			t.Errorf("code = %q, want ollama_unreachable", body.Error.Code)
+		}
+
+		log := logs.waitForRequestLog(t)
+		if !strings.Contains(log, "level=ERROR") || !strings.Contains(log, "upstream ollama call failed") {
+			t.Errorf("the upstream failure was not logged as an error:\n%s", log)
+		}
+	})
+
+	t.Run("mid-stream", func(t *testing.T) {
+		base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"message":{"content":"partial"},"done":false}`+"\n")
+			fmt.Fprint(w, `{"error":"gpu ran out of memory"}`+"\n")
+		})
+
+		resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+			`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		events := sseEvents(t, resp.Body)
+		if len(events) == 0 || events[len(events)-1] != "[DONE]" {
+			t.Errorf("stream did not terminate with [DONE]: %v", events)
+		}
+		if !strings.Contains(strings.Join(events, "\n"), "gpu ran out of memory") {
+			t.Errorf("mid-stream error was not reported to the client: %v", events)
+		}
+
+		log := logs.waitForRequestLog(t)
+		if !strings.Contains(log, "level=WARN") || !strings.Contains(log, "chat stream failed after it began") {
+			t.Errorf("the mid-stream failure was not logged as a warning:\n%s", log)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
