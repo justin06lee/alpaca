@@ -143,7 +143,7 @@ func helpContent() string {
 		{"/model [name]", "switch model, or open the picker"},
 		{"/new", "start a new chat"},
 		{"/sessions", "browse saved chats"},
-		{"/system <text>", "set the system prompt (empty to clear)"},
+		{"/system <text>", "system prompt, remembered per server (empty clears)"},
 		{"/retry", "regenerate the last reply"},
 		{"/copy", "copy the last reply to the clipboard"},
 		{"/clear", "delete this chat's messages"},

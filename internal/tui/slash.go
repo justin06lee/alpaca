@@ -119,9 +119,11 @@ func (m *Model) setModelByName(want string) tea.Cmd {
 	return tea.Batch(m.persist(), m.setStatus("model: "+chosen, false))
 }
 
-// setSystem changes the system prompt; an empty argument clears it.
+// setSystem changes the system prompt; an empty argument clears it. Either
+// way the choice is remembered for this server, like the model.
 func (m *Model) setSystem(text string) tea.Cmd {
 	m.sess.System = text
+	m.rememberSystem()
 	m.refreshViewport(true)
 
 	if text == "" {

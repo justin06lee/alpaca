@@ -59,7 +59,8 @@ API key, the pinned certificate, and every route to the server, so there is
 nothing else to configure and nothing to re-enter later. Linking makes that
 server the default when the default was the local daemon, so the next
 `alpaca chat` reaches the machine you just linked. `alpaca chat --local` still
-reaches the daemon on this machine. Each linked server remembers its own model.
+reaches the daemon on this machine. Each linked server remembers its own model
+and system prompt.
 
 ### Trying it without a server
 
@@ -265,6 +266,10 @@ network.
 Slash commands do the same things, plus `/search <query>` when the server has
 search enabled: `/model`, `/new`, `/sessions`, `/system`, `/retry`, `/copy`,
 `/clear`, `/search`, `/graph`, `/stats`, `/help`, `/quit`.
+
+`/system <text>` sets the system prompt. It is remembered for that server, so
+every new chat there starts with it — the transcript says so at the top — until
+a bare `/system` clears it. A saved chat keeps the prompt it was written with.
 
 The composer grows with what you type, up to about a third of the screen, and
 scrolls inside its frame past that — the cursor stays in view either way.

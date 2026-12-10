@@ -234,6 +234,68 @@ func TestStatusCountsCharactersNotBytes(t *testing.T) {
 	}
 }
 
+// The profile documents its System field as the user's last choice for the
+// server, and every new session is seeded from it — but /system never wrote
+// it, so the prompt was gone at the next launch.
+func TestSlashSystemIsRememberedOnTheProfile(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	// A profile that is really on disk, the way a linked server's is.
+	profiles, err := config.UpdateProfiles(func(p *config.Profiles) error {
+		p.Add(&config.Profile{ID: "id", Name: "test", APIKey: "k"})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateProfiles: %v", err)
+	}
+	store, err := session.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	m := New(Connected(nil), store, profiles, "test", session.New("llama3.2:latest", "test"))
+
+	saved := func() string {
+		t.Helper()
+		onDisk, err := config.LoadProfiles()
+		if err != nil {
+			t.Fatalf("LoadProfiles: %v", err)
+		}
+		entry, ok := onDisk.Entries["test"]
+		if !ok {
+			t.Fatal("the profile vanished from disk")
+		}
+		return entry.System
+	}
+
+	m.runSlash("/system You are a pirate.")
+	if got := saved(); got != "You are a pirate." {
+		t.Errorf("profile on disk has system prompt %q, want the one just set", got)
+	}
+	if got := m.profiles.Entries["test"].System; got != "You are a pirate." {
+		t.Errorf("profile in memory has system prompt %q, want the one just set", got)
+	}
+
+	m.runSlash("/system")
+	if got := saved(); got != "" {
+		t.Errorf("profile on disk still has system prompt %q after clearing", got)
+	}
+
+	// With no profile entry — the offline demo — there is nowhere to keep it,
+	// and that must not create one.
+	m.profileName = "demo"
+	m.runSlash("/system Be brief.")
+	if m.sess.System != "Be brief." {
+		t.Errorf("System = %q, want it set for the session regardless", m.sess.System)
+	}
+	onDisk, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
+	}
+	if _, ok := onDisk.Entries["demo"]; ok || len(onDisk.Entries) != 1 {
+		t.Errorf("a profile was invented for a server that has none: %v", onDisk.Entries)
+	}
+}
+
 func TestSlashClearKeepsModelAndSystem(t *testing.T) {
 	m := newTestModel(t)
 	m.sess.System = "be brief"

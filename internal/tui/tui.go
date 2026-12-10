@@ -488,6 +488,26 @@ func (m *Model) persist() tea.Cmd {
 	return nil
 }
 
+// rememberSystem records the system prompt on the profile, so the next chat
+// with this server starts with it — and so clearing it sticks. The profile
+// has always had the field and new sessions have always been seeded from it;
+// nothing wrote it. A profile with no entry (the offline demo) has nowhere to
+// keep one.
+func (m *Model) rememberSystem() {
+	prof, ok := m.profiles.Entries[m.profileName]
+	if !ok || prof.System == m.sess.System {
+		return
+	}
+	system := m.sess.System
+	prof.System = system
+	_, _ = config.UpdateProfiles(func(p *config.Profiles) error {
+		if entry, ok := p.Entries[m.profileName]; ok {
+			entry.System = system
+		}
+		return nil
+	})
+}
+
 // rememberModel records the model choice on the profile so the next launch
 // starts where the user left off.
 func (m *Model) rememberModel() {
