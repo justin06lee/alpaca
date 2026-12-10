@@ -453,3 +453,29 @@ func TestSplashCachesDrawTheSameEveryTime(t *testing.T) {
 		}
 	}
 }
+
+// Every key the art is drawn with has a colour, and nothing else does: a key
+// with no art behind it is a colour that cannot appear.
+func TestPaletteCoversExactlyTheKeysTheArtUses(t *testing.T) {
+	used := map[rune]bool{}
+	for _, art := range [][]string{splashArt(true), miniAlpaca, alpacaHead} {
+		for _, row := range art {
+			for _, key := range row {
+				if key != pxEmpty {
+					used[key] = true
+				}
+			}
+		}
+	}
+	palette := splashPalette(false)
+	for key := range used {
+		if _, ok := palette[key]; !ok {
+			t.Errorf("the art uses %q, which has no colour", string(key))
+		}
+	}
+	for key := range palette {
+		if !used[key] {
+			t.Errorf("the palette colours %q, which no art uses", string(key))
+		}
+	}
+}
