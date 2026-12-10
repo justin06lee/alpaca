@@ -7,7 +7,9 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/justin06lee/alpaca/internal/atomicfile"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 )
@@ -192,25 +195,10 @@ func (s *Store) Save(sess *Session) error {
 	}
 
 	// Same atomic write as the config store: a crash must not truncate history.
-	tmp, err := os.CreateTemp(s.dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+	if err := atomicfile.Write(s.path(sess.ID), data, 0o600); err != nil {
+		return fmt.Errorf("save session: %w", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write session: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, s.path(sess.ID))
+	return nil
 }
 
 // Load reads one session.
@@ -232,7 +220,7 @@ func (s *Store) Load(id string) (*Session, error) {
 // bad file should not make the user's entire history inaccessible.
 func (s *Store) List() ([]*Session, error) {
 	entries, err := os.ReadDir(s.dir)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
@@ -258,7 +246,7 @@ func (s *Store) List() ([]*Session, error) {
 // Delete removes a session.
 func (s *Store) Delete(id string) error {
 	err := os.Remove(s.path(id))
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
