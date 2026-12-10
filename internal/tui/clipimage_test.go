@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -97,6 +99,42 @@ func TestClipBytesToFileRejectsNonPNG(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("PNG not written: %v", err)
+	}
+}
+
+// A clipboard helper that never answers must not take the interface down
+// with it: these run inside Update, so a hang there is a frozen terminal.
+func TestClipboardHelperIsAbandonedAfterTheTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a sleep command")
+	}
+	old := clipTimeout
+	clipTimeout = 100 * time.Millisecond
+	defer func() { clipTimeout = old }()
+
+	path := filepath.Join(t.TempDir(), "out.png")
+	start := time.Now()
+	err := clipBytesToFile(path, "sleep", "30")
+	elapsed := time.Since(start)
+
+	// Its own error, not "no image": the caller reports it instead of going
+	// on to ask the same silent clipboard for text.
+	if !errors.Is(err, errClipTimeout) {
+		t.Errorf("err = %v, want the timeout", err)
+	}
+	if errors.Is(err, errNoClipImage) {
+		t.Error("a timeout reads as an empty clipboard")
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("gave up after %s, want it bounded by the timeout", elapsed)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("a file was written for a helper that never answered: %v", statErr)
+	}
+
+	// A helper that merely fails is still just "no image".
+	if err := clipBytesToFile(path, "false"); !errors.Is(err, errNoClipImage) {
+		t.Errorf("err = %v for a failing helper, want errNoClipImage", err)
 	}
 }
 

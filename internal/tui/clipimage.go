@@ -2,17 +2,49 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // errNoClipImage means the clipboard holds no image — not a failure, just
 // nothing for the image path to do; the caller falls back to text.
 var errNoClipImage = errors.New("no image on the clipboard")
+
+// errClipTimeout means the clipboard helper never answered. It is a failure
+// in its own right rather than another "no image": falling back to a text
+// paste would only ask the same silent clipboard a second question.
+var errClipTimeout = errors.New("the clipboard did not respond — paste abandoned")
+
+// clipTimeout bounds every clipboard helper. They run synchronously inside
+// Update, and a clipboard read waits on whichever program owns the selection
+// — an unresponsive one (xclip against a hung X client is the classic) used
+// to freeze the whole interface with no way out but killing the terminal.
+// A healthy clipboard answers in milliseconds. A variable so tests can
+// shorten it.
+var clipTimeout = 5 * time.Second
+
+// runClipTool runs a clipboard helper to completion, or until clipTimeout,
+// and returns what it printed.
+func runClipTool(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), clipTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, name, args...)
+	// Killing the helper is not always the end of it: a child it left behind
+	// can keep the output pipe open, and Output would go on waiting for that.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, errClipTimeout
+	}
+	return out, err
+}
 
 // clipboardImage reads an image off the OS clipboard into a temporary PNG and
 // returns its path. It exists because a terminal paste can never deliver one:
@@ -56,10 +88,19 @@ func darwinClipImage(path string) error {
 set eof fh to 0
 write (the clipboard as «class PNGf») to fh
 close access fh`, path)
-	if err := exec.Command("osascript", "-e", script).Run(); err != nil {
-		return errNoClipImage
+	if _, err := runClipTool("osascript", "-e", script); err != nil {
+		return clipToolFailure(err)
 	}
 	return nil
+}
+
+// clipToolFailure reads a helper's error: a timeout stays a timeout, and
+// anything else is the helper's way of saying there is no image to give.
+func clipToolFailure(err error) error {
+	if errors.Is(err, errClipTimeout) {
+		return err
+	}
+	return errNoClipImage
 }
 
 // linuxClipImage reads through wl-paste on Wayland and xclip on X11. Missing
@@ -82,8 +123,11 @@ func linuxClipImage(path string) error {
 // actually a PNG — both tools print an error message to stdout when the
 // clipboard holds no image of the requested type.
 func clipBytesToFile(path, name string, args ...string) error {
-	out, err := exec.Command(name, args...).Output()
-	if err != nil || !bytes.HasPrefix(out, []byte("\x89PNG")) {
+	out, err := runClipTool(name, args...)
+	if err != nil {
+		return clipToolFailure(err)
+	}
+	if !bytes.HasPrefix(out, []byte("\x89PNG")) {
 		return errNoClipImage
 	}
 	return os.WriteFile(path, out, 0o600)
@@ -91,8 +135,8 @@ func clipBytesToFile(path, name string, args ...string) error {
 
 // windowsClipImage goes through PowerShell's clipboard API.
 func windowsClipImage(path string) error {
-	if err := exec.Command("powershell", "-NoProfile", "-Command", windowsClipScript(path)).Run(); err != nil {
-		return errNoClipImage
+	if _, err := runClipTool("powershell", "-NoProfile", "-Command", windowsClipScript(path)); err != nil {
+		return clipToolFailure(err)
 	}
 	return nil
 }

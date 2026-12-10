@@ -130,8 +130,8 @@ func (m *Model) attachClipboard() tea.Cmd {
 		return m.setStatus("clipboard image attached — ↑ then enter to preview", false)
 
 	case !errors.Is(err, errNoClipImage):
-		// A named problem — a missing tool, a failed temp file — not just an
-		// imageless clipboard.
+		// A named problem — a missing tool, a failed temp file, a clipboard
+		// that never answered — not just an imageless clipboard.
 		return m.setStatus(err.Error(), true)
 	}
 
