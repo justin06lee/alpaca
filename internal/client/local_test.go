@@ -126,6 +126,13 @@ func TestNewLocalReportsAnUnreachableDaemon(t *testing.T) {
 	if c != nil || stop != nil {
 		t.Fatal("failure left a client or a running gateway behind")
 	}
+	// NewLocal checks the daemon itself rather than through ProbeOllama, and
+	// must give the same guidance when it is the one to find it missing.
+	for _, want := range []string{"cannot reach ollama at " + addr, "ollama serve", "--ollama URL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("NewLocal error is missing %q:\n%v", want, err)
+		}
+	}
 }
 
 func TestRememberRouteSkipsTheLocalGateway(t *testing.T) {
