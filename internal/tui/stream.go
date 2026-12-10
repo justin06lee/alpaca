@@ -18,6 +18,10 @@ import (
 // sees.
 const repaintInterval = 80 * time.Millisecond
 
+// streamBuffer is how many events may queue between the reader goroutine and
+// the update loop before the reader has to wait.
+const streamBuffer = 128
+
 // Messages.
 type (
 	tickMsg          time.Time
@@ -27,7 +31,9 @@ type (
 	// copiedExpiredMsg reverts a code block's "copied!" control; the int is
 	// the copiedSeq it belongs to, so a stale timer cannot undo a newer copy.
 	copiedExpiredMsg int
-	streamClosedMsg  struct{}
+	// streamClosedMsg says a reply's event channel has closed; gen is the
+	// stream it speaks for (see Model.streamGen).
+	streamClosedMsg struct{ gen int }
 
 	modelsMsg struct {
 		models []client.Model
@@ -56,6 +62,8 @@ type (
 		err     error
 		// note describes work the gateway did mid-turn, such as a web search.
 		note string
+		// gen is the stream this event came from (see Model.streamGen).
+		gen int
 	}
 )
 
@@ -124,6 +132,8 @@ func (m *Model) startStream() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.streamCancel = cancel
 	m.streaming = true
+	m.streamGen++
+	m.streamStopped = false
 	m.streamBuf = ""
 	m.streamErr = nil
 	m.streamNotes = nil
@@ -135,7 +145,7 @@ func (m *Model) startStream() tea.Cmd {
 
 	// Buffered so a burst of tokens does not block the reader goroutine
 	// between Bubble Tea update cycles.
-	events := make(chan streamEvent, 128)
+	events := make(chan streamEvent, streamBuffer)
 	m.events = events
 
 	req := client.ChatRequest{Model: m.sess.Model, Messages: m.sess.Wire()}
@@ -159,28 +169,42 @@ func (m *Model) startStream() tea.Cmd {
 			return nil
 		})
 		if err != nil {
+			// Blocking is safe: a stream still in service always has a reader
+			// draining the channel, and one that was stopped has a cancelled
+			// context. Giving up when the buffer happened to be full is how a
+			// real failure used to vanish without a word on the status bar.
 			select {
 			case events <- streamEvent{err: err}:
 			case <-ctx.Done():
-			default:
 			}
 		}
 	}()
 
 	m.refreshViewport(true)
-	return tea.Batch(waitForEvent(events), m.spinner.Tick, tick())
+	return tea.Batch(waitForEvent(events, m.streamGen), m.spinner.Tick, tick())
 }
 
 // waitForEvent reads one event. Bubble Tea commands run once, so each event
-// schedules the next read.
-func waitForEvent(ch chan streamEvent) tea.Cmd {
+// schedules the next read. Whatever it delivers is stamped with the stream's
+// generation, so Update can tell a reply still in service from the tail of
+// one it has already put away.
+func waitForEvent(ch chan streamEvent, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
-			return streamClosedMsg{}
+			return streamClosedMsg{gen: gen}
 		}
+		ev.gen = gen
 		return ev
 	}
+}
+
+// ownsStream reports whether a message stamped with gen belongs to the reply
+// currently in service. Anything else is an echo from a stream that was
+// settled or discarded, and acting on it would write one conversation's reply
+// into another.
+func (m *Model) ownsStream(gen int) bool {
+	return m.streaming && gen == m.streamGen
 }
 
 // describeEvent renders a gateway event for the transcript.
@@ -212,24 +236,37 @@ func (m *Model) handleStreamEvent(ev streamEvent) tea.Cmd {
 	if ev.usage != nil {
 		m.lastUsage = ev.usage
 	}
-	return waitForEvent(m.events)
+	return waitForEvent(m.events, m.streamGen)
 }
 
-// finishStream commits the reply once the event channel closes.
-func (m *Model) finishStream() tea.Cmd {
-	if !m.streaming {
-		return nil
-	}
-	m.streaming = false
-	m.lastElapsed = time.Since(m.streamStart)
+// endStream takes the in-flight reply out of service and hands back what it
+// had written, along with how it ended. Retiring the generation is what makes
+// this final: the reader goroutine may still have an event or its close on
+// the way to Update, and neither will find a stream to act on.
+func (m *Model) endStream() (text string, stopped bool, err error) {
+	text, stopped, err = strings.TrimSpace(m.streamBuf), m.streamStopped, m.streamErr
 
+	m.streaming = false
+	m.streamGen++
+	m.streamStopped = false
+	m.streamBuf = ""
+	m.streamErr = nil
+	m.lastElapsed = time.Since(m.streamStart)
 	if m.streamCancel != nil {
 		m.streamCancel()
 		m.streamCancel = nil
 	}
+	return text, stopped, err
+}
 
-	text := strings.TrimSpace(m.streamBuf)
-	m.streamBuf = ""
+// finishStream commits the reply to the conversation that asked for it. It
+// runs when the event channel closes, or earlier through settleStream — either
+// way this is the one place a reply leaves the stream and enters the session.
+func (m *Model) finishStream() tea.Cmd {
+	if !m.streaming {
+		return nil
+	}
+	text, stopped, err := m.endStream()
 
 	// Partial output is kept even when the stream failed or was interrupted:
 	// half an answer is usually still worth having, and silently discarding
@@ -241,14 +278,14 @@ func (m *Model) finishStream() tea.Cmd {
 
 	var cmd tea.Cmd
 	switch {
-	case m.streamErr == nil:
-		// Success.
-	case errors.Is(m.streamErr, context.Canceled):
+	// The user's own stop is recorded when they ask for it rather than read
+	// back off the stream: whether the cancellation error wins the race onto
+	// the channel is luck, and "stopped" should not be.
+	case stopped || errors.Is(err, context.Canceled):
 		cmd = m.setStatus("stopped", false)
-	default:
-		cmd = m.setStatus(m.streamErr.Error(), true)
+	case err != nil:
+		cmd = m.setStatus(err.Error(), true)
 	}
-	m.streamErr = nil
 
 	m.refreshViewport(true)
 	m.input.Focus()
@@ -262,7 +299,43 @@ func (m *Model) finishStream() tea.Cmd {
 // stopStream cancels an in-flight reply. The channel close that follows drives
 // finishStream, so cleanup happens in exactly one place.
 func (m *Model) stopStream() {
+	if !m.streaming {
+		return
+	}
+	m.streamStopped = true
 	if m.streamCancel != nil {
 		m.streamCancel()
 	}
+}
+
+// settleStream stops an in-flight reply and commits it here and now, for the
+// moments that cannot wait for the channel to close: the session is about to
+// be swapped for another, or the program is about to exit. Waiting used to
+// mean the commit ran against whichever conversation was open by then — the
+// partial reply landed in the new chat, and the one that asked for it was
+// saved without it.
+//
+// What is committed is exactly what has been folded into the buffer so far.
+// Events still queued in the channel are deliberately left there: the pending
+// waitForEvent has usually already taken the one in front of them and is
+// carrying it to Update, so draining the queue from here would stitch the
+// reply together with a hole in it. A reply cut a few tokens short is the
+// honest version of one that was interrupted.
+func (m *Model) settleStream() tea.Cmd {
+	if !m.streaming {
+		return nil
+	}
+	m.stopStream()
+	return m.finishStream()
+}
+
+// discardStream stops an in-flight reply and throws away what it had written,
+// for when the conversation it belongs to is being emptied.
+func (m *Model) discardStream() {
+	if !m.streaming {
+		return
+	}
+	m.stopStream()
+	m.endStream()
+	m.input.Focus()
 }

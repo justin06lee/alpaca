@@ -1,11 +1,219 @@
 package tui
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/alpaca/internal/config"
+	"github.com/justin06lee/alpaca/internal/session"
 )
+
+// midReply is a ready model with one prompt sent and half a reply on screen.
+func midReply(t *testing.T) *Model {
+	t.Helper()
+	m := readyModel(t)
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+	m.cacheLast()
+	primeStream(m)
+	m.Update(streamEvent{content: "half an ans"})
+	if m.streamBuf != "half an ans" {
+		t.Fatalf("streamBuf = %q, want the event folded in", m.streamBuf)
+	}
+	return m
+}
+
+// wantSaved loads a session back from the store and checks what it holds.
+func wantSaved(t *testing.T, m *Model, id string, want ...string) {
+	t.Helper()
+	saved, err := m.store.Load(id)
+	if err != nil {
+		t.Fatalf("Load(%s): %v", id, err)
+	}
+	var got []string
+	for _, msg := range saved.Messages {
+		got = append(got, msg.Role+": "+msg.Content)
+	}
+	if strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("saved chat holds %q, want %q", got, want)
+	}
+}
+
+// lateArrivals replays what the reader goroutine of an ended stream can still
+// deliver — one more event, then the close — and checks nothing listens.
+func lateArrivals(t *testing.T, m *Model, gen int) {
+	t.Helper()
+	if _, cmd := m.Update(streamEvent{content: " — late", gen: gen}); cmd != nil {
+		t.Error("a stale event re-armed the reader for a stream that is over")
+	}
+	if _, cmd := m.Update(streamClosedMsg{gen: gen}); cmd != nil {
+		t.Error("a stale close was acted on")
+	}
+}
+
+// The reply in progress belongs to the chat that asked for it. ctrl+n used to
+// save that chat without it, and then — when the cancelled stream finally
+// closed — append the partial reply to the brand-new empty one.
+func TestNewChatMidReplyKeepsTheReplyWithItsChat(t *testing.T) {
+	m := midReply(t)
+	oldID, gen := m.sess.ID, m.streamGen
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+
+	if m.streaming {
+		t.Error("still streaming after starting a new chat")
+	}
+	if m.sess.ID == oldID || !m.sess.Empty() {
+		t.Fatalf("new chat is not a fresh one: %+v", m.sess)
+	}
+	wantSaved(t, m, oldID, "user: hi", "assistant: half an ans")
+
+	lateArrivals(t, m, gen)
+	if !m.sess.Empty() {
+		t.Errorf("the old reply leaked into the new chat: %+v", m.sess.Messages)
+	}
+	if m.streamBuf != "" {
+		t.Errorf("streamBuf = %q after stale events, want it untouched", m.streamBuf)
+	}
+	wantSaved(t, m, oldID, "user: hi", "assistant: half an ans")
+
+	// Nor may the old stream's tail be taken for part of the next reply.
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "next"})
+	primeStream(m)
+	lateArrivals(t, m, gen)
+	if m.streamBuf != "" || !m.streaming {
+		t.Errorf("a stale event reached the next stream: buf %q, streaming %v", m.streamBuf, m.streaming)
+	}
+}
+
+// Opening another saved chat mid-reply did not even stop the stream: the
+// model kept generating, and the reply was committed to the chat just opened.
+func TestOpeningAnotherChatMidReplyKeepsTheReplyWithItsChat(t *testing.T) {
+	m := midReply(t)
+	oldID, gen := m.sess.ID, m.streamGen
+
+	other := session.New("llama3.2:latest", "test")
+	other.Append(client.Message{Role: client.RoleUser, Content: "an older question"})
+	other.Append(client.Message{Role: client.RoleAssistant, Content: "an older answer"})
+	if err := m.store.Save(other); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.mode != pickerSession {
+		t.Fatalf("ctrl+s did not open the saved chats mid-reply (status %q)", m.status)
+	}
+	for row, idx := range m.pick.visible {
+		if m.pick.items[idx].id == other.ID {
+			m.pick.cursor = row
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if m.sess.ID != other.ID {
+		t.Fatalf("picker did not open the other chat: %q", m.sess.ID)
+	}
+	if m.streaming {
+		t.Error("the reply kept streaming into a chat that did not ask for it")
+	}
+	lateArrivals(t, m, gen)
+
+	if len(m.sess.Messages) != 2 || len(m.rendered) != 2 {
+		t.Errorf("opened chat has %d messages (%d rendered), want its own 2",
+			len(m.sess.Messages), len(m.rendered))
+	}
+	wantSaved(t, m, other.ID, "user: an older question", "assistant: an older answer")
+	wantSaved(t, m, oldID, "user: hi", "assistant: half an ans")
+}
+
+// A chat that will not open must cost the current one nothing, a reply in
+// progress included.
+func TestFailingToOpenAChatLeavesTheReplyRunning(t *testing.T) {
+	m := midReply(t)
+	oldID := m.sess.ID
+
+	m.pick = newPicker(pickerSession, "Saved chats", []pickerItem{{id: "no-such-chat", title: "gone"}})
+	m.mode = pickerSession
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if !m.statusErr || !strings.Contains(m.status, "could not open") {
+		t.Errorf("status = %q (err=%v), want the failure reported", m.status, m.statusErr)
+	}
+	if m.sess.ID != oldID || !m.streaming || m.streamBuf != "half an ans" {
+		t.Errorf("a failed open disturbed the reply: streaming %v, buf %q", m.streaming, m.streamBuf)
+	}
+}
+
+// Clearing asks for an empty chat, so the reply in progress is dropped — and
+// stays dropped when the cancelled stream finally closes.
+func TestClearMidReplyStaysEmpty(t *testing.T) {
+	m := midReply(t)
+	gen := m.streamGen
+
+	m.clearMessages()
+
+	if m.streaming || m.streamBuf != "" {
+		t.Errorf("clear left the stream running: streaming %v, buf %q", m.streaming, m.streamBuf)
+	}
+	lateArrivals(t, m, gen)
+	if !m.sess.Empty() || len(m.rendered) != 0 {
+		t.Errorf("the cleared chat got its reply back: %+v", m.sess.Messages)
+	}
+}
+
+// Quitting mid-reply exits before the stream's close can ever be handled, so
+// the partial reply has to be committed on the way out.
+func TestQuitMidReplySavesThePartialReply(t *testing.T) {
+	m := midReply(t)
+	id := m.sess.ID
+
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+		t.Fatal("ctrl+c did not quit")
+	}
+
+	if m.streaming {
+		t.Error("still streaming after quit")
+	}
+	wantSaved(t, m, id, "user: hi", "assistant: half an ans")
+}
+
+// A deliberate stop reads "stopped" whether or not the cancellation error won
+// its race onto the event channel.
+func TestStopReportsStoppedWithoutAnErrorEvent(t *testing.T) {
+	m := midReply(t)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.streaming {
+		t.Fatal("esc ended the stream itself; the channel close is what commits")
+	}
+	m.Update(streamClosedMsg{gen: m.streamGen})
+
+	if m.streaming {
+		t.Fatal("still streaming after the channel closed")
+	}
+	if m.status != "stopped" || m.statusErr {
+		t.Errorf("status = %q (err=%v), want a plain %q", m.status, m.statusErr, "stopped")
+	}
+	if last := m.sess.Messages[len(m.sess.Messages)-1]; last.Content != "half an ans" {
+		t.Errorf("partial reply not kept: %+v", last)
+	}
+
+	// The flag belongs to that reply alone: the next one, ending on its own,
+	// is not "stopped".
+	m.status = ""
+	primeStream(m)
+	m.Update(streamEvent{content: "a whole answer", gen: m.streamGen})
+	m.Update(streamClosedMsg{gen: m.streamGen})
+	if m.status != "" {
+		t.Errorf("status = %q after a reply that finished on its own", m.status)
+	}
+}
 
 // Search results are context for the conversation that asked for them. A
 // search outlives a chat switch easily, and its results used to be appended
@@ -30,5 +238,71 @@ func TestSearchResultsForAnotherChatAreDropped(t *testing.T) {
 	}
 	if !strings.Contains(m.sess.Messages[0].Content, "https://example.com/alpacas") {
 		t.Errorf("search context lost its results: %q", m.sess.Messages[0].Content)
+	}
+}
+
+// A stream that fails exactly as the event buffer fills must still report why.
+// The reader used to give up on the error rather than wait for room, so the
+// reply just stopped, with nothing on the status bar to say it was cut short.
+func TestStreamFailureIsDeliveredThroughAFullBuffer(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"id":"stream-id","name":"workshop","service":"alpaca"}`)
+	})
+	// Exactly a bufferful of tokens, then the connection drops with no
+	// terminator — which the client reports as an error.
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < streamBuffer; i++ {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"x"}}]}`+"\n\n")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	profiles, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
+	}
+	prof := &config.Profile{ID: "stream-id", Name: "workshop", APIKey: "k",
+		LAN: []string{strings.TrimPrefix(srv.URL, "http://")}}
+	profiles.Add(prof)
+	c, err := client.Connect(context.Background(), prof, client.Options{SkipDiscovery: true})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	store, err := session.NewStore()
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	m := New(Connected(c), store, profiles, "workshop", session.New("llama3.2:latest", "workshop"))
+	m.client = c
+	m.sess.Append(client.Message{Role: client.RoleUser, Content: "hi"})
+	m.startStream()
+
+	// Let the buffer fill before anything is read, so the error arrives to
+	// find no room.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(m.events) < streamBuffer {
+		if time.Now().After(deadline) {
+			t.Fatalf("buffer never filled: %d of %d events", len(m.events), streamBuffer)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	for ev := range m.events {
+		m.handleStreamEvent(ev)
+	}
+	m.finishStream()
+
+	if !m.statusErr || m.status == "" {
+		t.Errorf("status = %q (err=%v), want the stream's failure reported", m.status, m.statusErr)
+	}
+	if got := m.sess.Messages[len(m.sess.Messages)-1].Content; got != strings.Repeat("x", streamBuffer) {
+		t.Errorf("partial reply is %d bytes, want the %d that arrived", len(got), streamBuffer)
 	}
 }

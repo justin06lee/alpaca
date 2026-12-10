@@ -77,9 +77,9 @@ func (m *Model) composeOutgoing(text string) string {
 // newSession archives the current chat and starts a fresh one, carrying over
 // the model and system prompt since those are usually still what the user wants.
 func (m *Model) newSession() tea.Cmd {
-	if m.streaming {
-		m.stopStream()
-	}
+	// A reply still arriving belongs to the chat being archived; it is
+	// committed there before the session is swapped out from under it.
+	settleCmd := m.settleStream()
 	saveCmd := m.persist()
 
 	model, system := m.sess.Model, m.sess.System
@@ -92,7 +92,7 @@ func (m *Model) newSession() tea.Cmd {
 	m.lastElapsed = 0
 	m.refreshViewport(true)
 
-	return tea.Batch(saveCmd, m.setStatus("new chat", false))
+	return tea.Batch(settleCmd, saveCmd, m.setStatus("new chat", false))
 }
 
 func (m *Model) openModelPicker() tea.Cmd {
@@ -180,11 +180,17 @@ func (m *Model) choosePicked() tea.Cmd {
 		if item.id == m.sess.ID {
 			return nil
 		}
-		saveCmd := m.persist()
+		// Loaded before anything is disturbed, so a chat that will not open
+		// costs the current one nothing — not even a reply in progress.
 		loaded, err := m.store.Load(item.id)
 		if err != nil {
 			return m.setStatus("could not open that chat: "+err.Error(), true)
 		}
+		// A reply still arriving stays with the chat that asked for it:
+		// without this it kept generating and was committed to the one
+		// being opened.
+		settleCmd := m.settleStream()
+		saveCmd := m.persist()
 		m.sess = loaded
 		m.editFrom = -1
 		m.lastUsage = nil
@@ -192,7 +198,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		m.rebuildCache()
 		m.refreshViewport(true)
 		m.viewport.GotoBottom()
-		return tea.Batch(saveCmd, m.setStatus("opened: "+item.title, false))
+		return tea.Batch(settleCmd, saveCmd, m.setStatus("opened: "+item.title, false))
 	}
 	return nil
 }
@@ -298,9 +304,10 @@ func (m *Model) copyLastReply() tea.Cmd {
 // quit saves everything worth keeping, then exits.
 func (m *Model) quit() tea.Cmd {
 	m.quitting = true
-	if m.streaming {
-		m.stopStream()
-	}
+	// The program is about to exit, so the channel close that would normally
+	// commit a reply in progress will never be seen. Commit it now: what the
+	// user watched arrive should be there when they come back.
+	m.settleStream()
 	m.discardAttachments()
 	_ = m.store.Save(m.sess)
 	m.rememberModel()

@@ -131,9 +131,9 @@ func (m *Model) setSystem(text string) tea.Cmd {
 
 // clearMessages empties the current chat but keeps the model and system prompt.
 func (m *Model) clearMessages() tea.Cmd {
-	if m.streaming {
-		m.stopStream()
-	}
+	// An empty chat was asked for, so a reply in progress is dropped rather
+	// than committed — left to finish, it came back into the cleared chat.
+	m.discardStream()
 	m.sess.Clear()
 	m.editFrom = -1
 	m.rendered = m.rendered[:0]

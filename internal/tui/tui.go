@@ -132,7 +132,15 @@ type Model struct {
 	thinkingStep int
 
 	streaming bool
-	streamBuf string
+	// streamGen numbers the replies. Every event carries the generation of
+	// the stream it came from, and ending a stream retires its number — so
+	// the tail of a reply that was settled or discarded cannot be mistaken
+	// for part of the next one, or committed to whichever chat is open when
+	// it finally arrives.
+	streamGen int
+	// streamStopped records that the user asked for the reply to stop.
+	streamStopped bool
+	streamBuf     string
 	// streamNotes records what the gateway did mid-turn, e.g. a web search.
 	streamNotes  []string
 	streamErr    error
@@ -246,9 +254,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleGraphSum(msg)
 
 	case streamEvent:
+		// Not re-armed when it is stale: the stream it came from has been
+		// put away, and nothing should keep reading it.
+		if !m.ownsStream(msg.gen) {
+			return m, nil
+		}
 		return m, m.handleStreamEvent(msg)
 
 	case streamClosedMsg:
+		if !m.ownsStream(msg.gen) {
+			return m, nil
+		}
 		return m, m.finishStream()
 
 	case connectedMsg:
