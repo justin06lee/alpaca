@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/config"
@@ -137,7 +138,13 @@ func Connect(ctx context.Context, prof *config.Profile, opts Options) (*Client, 
 	results := make(chan probeResult, 16)
 	var wg sync.WaitGroup
 
+	// launched counts every route handed to the race, so a total failure can
+	// tell "nothing to try" from "tried, and nothing answered". It is atomic
+	// because the discovery goroutine launches candidates too.
+	var launched atomic.Int32
+
 	launch := func(c candidate) {
+		launched.Add(1)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -149,8 +156,18 @@ func Connect(ctx context.Context, prof *config.Profile, opts Options) (*Client, 
 				}
 			}
 			latency, err := probe(raceCtx, c, prof)
+			res := probeResult{cand: c, latency: latency, err: err}
+			// Deliver first, and only then consider giving up. At the deadline
+			// every probe fails with the race context already done; a single
+			// select would pick between the two ready arms at random and drop
+			// failures the error message is supposed to list.
 			select {
-			case results <- probeResult{cand: c, latency: latency, err: err}:
+			case results <- res:
+				return
+			default:
+			}
+			select {
+			case results <- res:
 			case <-raceCtx.Done():
 			}
 		}()
@@ -201,7 +218,9 @@ func Connect(ctx context.Context, prof *config.Profile, opts Options) (*Client, 
 		return newClient(prof, route)
 	}
 
-	return nil, connectionError(prof, failures)
+	// The results channel only closes once every launcher has returned, so the
+	// count is final here.
+	return nil, connectionError(prof, failures, int(launched.Load()))
 }
 
 // staticCandidates builds the routes known without touching the network.
@@ -406,8 +425,20 @@ func (c *Client) RememberRoute(profiles *config.Profiles) error {
 }
 
 // connectionError explains a total failure in terms the user can act on.
-func connectionError(prof *config.Profile, failures []error) error {
+//
+// tried is how many routes were handed to the race. It separates a profile
+// with nothing to dial from one whose routes were cut off before any of them
+// could report, which the failure list alone cannot tell apart.
+func connectionError(prof *config.Profile, failures []error, tried int) error {
 	if len(failures) == 0 {
+		if tried > 0 {
+			routes := "routes"
+			if tried == 1 {
+				routes = "route"
+			}
+			return errors.New(fmt.Sprintf("could not reach %q: tried %d %s and none answered in time.",
+				prof.Name, tried, routes) + connectAdvice)
+		}
 		return fmt.Errorf("could not reach %q: no routes to try — the connect string had no endpoints "+
 			"and mDNS found nothing on this network", prof.Name)
 	}
@@ -415,7 +446,9 @@ func connectionError(prof *config.Profile, failures []error) error {
 	for _, err := range failures {
 		msg += "\n  - " + err.Error()
 	}
-	msg += "\n\nCheck that `alpaca serve` is running on the other machine. If it moved to a " +
-		"different network, re-run `alpaca link` there with a fresh connect string."
-	return errors.New(msg)
+	return errors.New(msg + connectAdvice)
 }
+
+// connectAdvice closes every "could not reach" message that had routes to try.
+const connectAdvice = "\n\nCheck that `alpaca serve` is running on the other machine. If it moved to a " +
+	"different network, re-run `alpaca link` there with a fresh connect string."

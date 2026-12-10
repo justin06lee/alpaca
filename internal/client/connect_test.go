@@ -3,9 +3,11 @@ package client
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,6 +211,87 @@ func TestConnectErrorNamesEveryRouteTried(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error message is missing %q:\n%s", want, err)
 		}
+	}
+}
+
+// blackHole accepts connections and never answers them, the way a firewall
+// that drops rather than rejects looks from the client.
+func blackHole(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			conn.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+// When the overall deadline cuts a probe off, its failure and the cancelled
+// race are ready at the same instant. The failure used to be dropped on a coin
+// toss, leaving "no routes to try" for a profile that plainly had one.
+func TestConnectTimeoutStillNamesTheRouteTried(t *testing.T) {
+	endpoint := blackHole(t)
+	prof := &config.Profile{ID: "server-1", Name: "workshop", APIKey: testKey,
+		LAN: []string{endpoint}}
+
+	// Repeated, because the old behaviour was right about half the time.
+	for i := 0; i < 20; i++ {
+		_, err := Connect(context.Background(), prof, Options{SkipDiscovery: true, Timeout: 50 * time.Millisecond})
+		if err == nil {
+			t.Fatal("Connect succeeded against a listener that never answers")
+		}
+		if strings.Contains(err.Error(), "no routes to try") {
+			t.Fatalf("attempt %d claimed there was nothing to try:\n%s", i, err)
+		}
+		if !strings.Contains(err.Error(), endpoint) {
+			t.Fatalf("attempt %d did not name the route that timed out:\n%s", i, err)
+		}
+	}
+}
+
+// "No routes to try" is only true when nothing was launched. A route that was
+// launched and never reported has to read as tried.
+func TestConnectionErrorTellsUntriedFromUnanswered(t *testing.T) {
+	prof := &config.Profile{Name: "workshop"}
+
+	none := connectionError(prof, nil, 0).Error()
+	if !strings.Contains(none, "no routes to try") {
+		t.Errorf("nothing launched: %q, want it to say there were no routes", none)
+	}
+
+	silent := connectionError(prof, nil, 2).Error()
+	if strings.Contains(silent, "no routes to try") {
+		t.Errorf("two routes launched, none reported: %q claims there was nothing to try", silent)
+	}
+	for _, want := range []string{"workshop", "tried 2 routes", "alpaca serve"} {
+		if !strings.Contains(silent, want) {
+			t.Errorf("two routes launched, none reported: %q is missing %q", silent, want)
+		}
+	}
+	if one := connectionError(prof, nil, 1).Error(); !strings.Contains(one, "tried 1 route ") {
+		t.Errorf("one route launched: %q, want the singular", one)
 	}
 }
 
