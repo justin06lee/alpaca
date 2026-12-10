@@ -86,6 +86,39 @@ func TestWireIgnoresBlankSystemPrompt(t *testing.T) {
 	}
 }
 
+// A request in flight reads the wire list from another goroutine while the
+// interface goes on editing the session. Without a system prompt Wire used to
+// return Messages itself, and switching branches rewrites that backing array
+// in place — the request could be encoded with another branch's text in it.
+func TestWireNeverAliasesTheStoredHistory(t *testing.T) {
+	s := New("m", "box")
+	s.Append(client.Message{Role: client.RoleUser, Content: "original prompt"})
+	s.Append(client.Message{Role: client.RoleAssistant, Content: "original answer"})
+	s.Rebase(0)
+	s.Append(client.Message{Role: client.RoleUser, Content: "edited prompt"})
+	s.Append(client.Message{Role: client.RoleAssistant, Content: "edited answer"})
+
+	wire := s.Wire()
+
+	// Switching branches rewrites Messages over the same backing array.
+	if !s.SwitchVariant(0, 1) {
+		t.Fatal("SwitchVariant refused")
+	}
+	if s.Messages[0].Content != "original prompt" {
+		t.Fatalf("switch did not take: %+v", s.Messages)
+	}
+	if wire[0].Content != "edited prompt" || wire[1].Content != "edited answer" {
+		t.Errorf("an earlier Wire() changed under a branch switch: %+v", wire)
+	}
+
+	// And the other direction: scribbling on the result leaves history alone.
+	again := s.Wire()
+	again[0].Content = "scribbled"
+	if s.Messages[0].Content != "original prompt" {
+		t.Errorf("writing to Wire()'s result reached Messages: %+v", s.Messages)
+	}
+}
+
 func TestDropAfterLastUserEnablesRetry(t *testing.T) {
 	s := New("m", "box")
 	s.Append(client.Message{Role: client.RoleUser, Content: "first"})

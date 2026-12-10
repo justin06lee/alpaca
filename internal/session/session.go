@@ -125,12 +125,15 @@ func (s *Session) Clear() {
 //
 // The system prompt is stored separately rather than as messages[0] so it can
 // be changed mid-conversation without rewriting history.
+//
+// The result is always a fresh slice, never Messages itself: the caller hands
+// it to a goroutine that encodes it while the interface keeps editing the
+// session, and switching branches rewrites Messages in place.
 func (s *Session) Wire() []client.Message {
-	if strings.TrimSpace(s.System) == "" {
-		return s.Messages
-	}
 	out := make([]client.Message, 0, len(s.Messages)+1)
-	out = append(out, client.Message{Role: client.RoleSystem, Content: s.System})
+	if strings.TrimSpace(s.System) != "" {
+		out = append(out, client.Message{Role: client.RoleSystem, Content: s.System})
+	}
 	return append(out, s.Messages...)
 }
 
