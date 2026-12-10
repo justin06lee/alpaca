@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/connect"
 	"github.com/justin06lee/alpaca/internal/discovery"
@@ -146,9 +147,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	daemonVersion, err := daemon.Version(probeCtx)
 	cancelProbe()
 	if err != nil {
-		return fmt.Errorf("cannot reach ollama at %s.\n"+
-			"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n"+
-			"  (%v)", daemon.BaseURL(), err)
+		return client.UnreachableOllama(daemon.BaseURL(), err)
 	}
 
 	modelCtx, cancelModels := context.WithTimeout(context.Background(), 10*time.Second)

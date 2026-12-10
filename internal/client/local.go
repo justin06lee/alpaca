@@ -48,7 +48,7 @@ func ProbeOllama(ctx context.Context, base string) (version string, models []oll
 	}
 	version, err = daemon.Version(ctx)
 	if err != nil {
-		return "", nil, unreachableOllama(daemon, err)
+		return "", nil, UnreachableOllama(daemon.BaseURL(), err)
 	}
 	models, err = daemon.Models(ctx)
 	if err != nil {
@@ -57,12 +57,13 @@ func ProbeOllama(ctx context.Context, base string) (version string, models []oll
 	return version, models, nil
 }
 
-// unreachableOllama is the guidance for a daemon that did not answer, shared
-// so ProbeOllama and NewLocal say the same thing.
-func unreachableOllama(daemon *ollama.Client, err error) error {
+// UnreachableOllama is the guidance for a daemon at baseURL that did not
+// answer, with err as the reason. It lives here so everything that checks for
+// the daemon, `alpaca serve` included, says the same thing.
+func UnreachableOllama(baseURL string, err error) error {
 	return fmt.Errorf("cannot reach ollama at %s.\n"+
 		"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n"+
-		"  (%v)", daemon.BaseURL(), err)
+		"  (%v)", baseURL, err)
 }
 
 // NewLocal starts an in-process gateway pointed at a local Ollama daemon and
@@ -82,7 +83,7 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 	// already run ProbeOllama to report on it; fetching the whole model list
 	// again here only to discard it would delay every local start.
 	if _, err := daemon.Version(ctx); err != nil {
-		return nil, nil, unreachableOllama(daemon, err)
+		return nil, nil, UnreachableOllama(daemon.BaseURL(), err)
 	}
 	key, err := config.NewAPIKey()
 	if err != nil {

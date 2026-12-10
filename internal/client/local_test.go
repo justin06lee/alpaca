@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -132,6 +133,19 @@ func TestNewLocalReportsAnUnreachableDaemon(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("NewLocal error is missing %q:\n%v", want, err)
 		}
+	}
+}
+
+// serve, chat, ask, and status all report a missing daemon through this one
+// function, so its wording is the wording everywhere. Pinned exactly: it was
+// moved here from a copy in `alpaca serve` and must not drift from it.
+func TestUnreachableOllamaWording(t *testing.T) {
+	got := UnreachableOllama("http://127.0.0.1:11434", errors.New("connection refused")).Error()
+	want := "cannot reach ollama at http://127.0.0.1:11434.\n" +
+		"  Start it with `ollama serve`, or point alpaca elsewhere with --ollama URL.\n" +
+		"  (connection refused)"
+	if got != want {
+		t.Errorf("UnreachableOllama =\n%s\nwant\n%s", got, want)
 	}
 }
 
