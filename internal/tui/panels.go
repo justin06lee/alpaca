@@ -149,6 +149,7 @@ func helpContent() string {
 		{"/clear", "delete this chat's messages"},
 		{"/search <query>", "search the web and add the results here"},
 		{"/graph", "map the whole conversation tree, summarized"},
+		{"/graph model", "choose the summarizing model, or name one"},
 		{"/stats", "show connection and token details"},
 		{"/help · /quit", "this screen · exit"},
 	} {

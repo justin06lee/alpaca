@@ -214,6 +214,27 @@ func TestHelpPanelFitsItsRowsOnOneLineEach(t *testing.T) {
 	}
 }
 
+// The in-app help is where a command gets discovered, so every command the
+// README lists has a row — /graph model was documented and missing.
+func TestHelpListsEverySlashCommand(t *testing.T) {
+	help := ansi.Strip(helpContent())
+	for _, command := range []string{
+		"/model", "/new", "/sessions", "/system", "/retry", "/copy", "/clear",
+		"/search", "/graph", "/graph model", "/stats", "/help", "/quit",
+	} {
+		found := false
+		for _, line := range strings.Split(help, "\n") {
+			// At the start of a row, or after the "·" that pairs two commands.
+			if strings.HasPrefix(line, command+" ") || strings.Contains(line, "· "+command+" ") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("help has no row for %s", command)
+		}
+	}
+}
+
 // Terminals with no room to float fall back to the full-screen list.
 func TestPanelsFallBackOnTinyTerminals(t *testing.T) {
 	m := panelModel(t)
