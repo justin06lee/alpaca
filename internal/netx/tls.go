@@ -11,7 +11,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"net"
 	"os"
@@ -119,7 +121,7 @@ func LoadOrCreateIdentity(dir string, hosts []string) (*Identity, error) {
 // error must not be mistaken for a first run.
 func fileMissing(path string) bool {
 	_, err := os.Stat(path)
-	return os.IsNotExist(err)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // CreateIdentity mints a fresh self-signed certificate and persists it,
