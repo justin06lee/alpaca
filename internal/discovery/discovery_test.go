@@ -124,18 +124,39 @@ func TestFromEntryCapsFieldLengths(t *testing.T) {
 	}
 }
 
+// answer is a usable alpaca answer carrying the given id.
+func answer(t *testing.T, id string) *zeroconf.ServiceEntry {
+	t.Helper()
+	entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=" + id}}
+	entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
+	return entry
+}
+
 // queued returns a closed channel holding one alpaca answer per id, as the
-// resolver would leave it at the end of a scan.
+// resolver leaves it at the end of a scan.
 func queued(t *testing.T, ids ...string) chan *zeroconf.ServiceEntry {
 	t.Helper()
 	entries := make(chan *zeroconf.ServiceEntry, len(ids))
 	for _, id := range ids {
-		entry := &zeroconf.ServiceEntry{Port: 8080, Text: []string{"id=" + id}}
-		entry.AddrIPv4 = append(entry.AddrIPv4, parseIP(t, "192.168.1.20"))
-		entries <- entry
+		entries <- answer(t, id)
 	}
 	close(entries)
 	return entries
+}
+
+// finishes fails the test, rather than hanging it, if run does not return.
+func finishes(t *testing.T, run func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deliver is still waiting on a channel nobody will close")
+	}
 }
 
 // "Returning false from onResult stops the scan." Answers already in flight
@@ -146,10 +167,12 @@ func TestDeliverStopsCallingBackOnceToldToStop(t *testing.T) {
 
 	var delivered []string
 	stops := 0
-	deliver(entries, func(r Result) bool {
-		delivered = append(delivered, r.ID)
-		return false
-	}, func() { stops++ })
+	finishes(t, func() {
+		deliver(entries, nil, func(r Result) bool {
+			delivered = append(delivered, r.ID)
+			return false
+		}, func() { stops++ })
+	})
 
 	if len(delivered) != 1 || delivered[0] != "one" {
 		t.Errorf("delivered %v, want only the answer that ended the scan", delivered)
@@ -162,17 +185,89 @@ func TestDeliverStopsCallingBackOnceToldToStop(t *testing.T) {
 	}
 }
 
+// The ordinary end of a scan: the resolver closes the channel, and that alone
+// is enough.
 func TestDeliverKeepsGoingWhileAsked(t *testing.T) {
 	entries := queued(t, "one", "two", "three")
 
 	var delivered []string
-	deliver(entries, func(r Result) bool {
-		delivered = append(delivered, r.ID)
-		return true
-	}, func() { t.Error("stop called although onResult never asked for it") })
+	finishes(t, func() {
+		deliver(entries, nil, func(r Result) bool {
+			delivered = append(delivered, r.ID)
+			return true
+		}, func() { t.Error("stop called although onResult never asked for it") })
+	})
 
 	if len(delivered) != 3 {
 		t.Errorf("delivered %v, want all three answers", delivered)
+	}
+}
+
+// A scan that fails before it starts — no interface can join the multicast
+// group — never closes the channel. deliver used to wait on it forever, so
+// `alpaca discover` hung instead of printing the error.
+func TestDeliverReturnsOnQuitWhenTheChannelIsNeverClosed(t *testing.T) {
+	entries := make(chan *zeroconf.ServiceEntry, 8) // never closed
+	quit := make(chan struct{})
+	close(quit)
+
+	finishes(t, func() {
+		deliver(entries, quit, func(Result) bool {
+			t.Error("onResult called although nothing was found")
+			return true
+		}, func() {})
+	})
+}
+
+// Quitting must not cost the answers that made it into the buffer just before
+// the scan ended. Repeated because, with both channels ready, which one deliver
+// sees first is down to chance.
+func TestDeliverDrainsBufferedAnswersBeforeQuitting(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		entries := make(chan *zeroconf.ServiceEntry, 8) // never closed
+		for _, id := range []string{"one", "two", "three"} {
+			entries <- answer(t, id)
+		}
+		quit := make(chan struct{})
+		close(quit)
+
+		var delivered []string
+		finishes(t, func() {
+			deliver(entries, quit, func(r Result) bool {
+				delivered = append(delivered, r.ID)
+				return true
+			}, func() {})
+		})
+
+		if len(delivered) != 3 || delivered[0] != "one" || delivered[2] != "three" {
+			t.Fatalf("delivered %v, want all three buffered answers in order", delivered)
+		}
+	}
+}
+
+// The stop still holds on the way out: buffered answers are read, not
+// delivered.
+func TestDeliverHonoursTheStopWhileDrainingOnQuit(t *testing.T) {
+	entries := make(chan *zeroconf.ServiceEntry, 8) // never closed
+	for _, id := range []string{"one", "two", "three"} {
+		entries <- answer(t, id)
+	}
+	quit := make(chan struct{})
+	close(quit)
+
+	var delivered []string
+	finishes(t, func() {
+		deliver(entries, quit, func(r Result) bool {
+			delivered = append(delivered, r.ID)
+			return false
+		}, func() {})
+	})
+
+	if len(delivered) != 1 {
+		t.Errorf("delivered %v, want only the answer that ended the scan", delivered)
+	}
+	if left := len(entries); left != 0 {
+		t.Errorf("%d answers were left unread", left)
 	}
 }
 

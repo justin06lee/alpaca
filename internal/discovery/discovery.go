@@ -140,33 +140,69 @@ func browse(ctx context.Context, onResult func(Result) bool) error {
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	quit := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		deliver(entries, onResult, cancel)
+		deliver(entries, quit, onResult, cancel)
 	}()
 
 	err := zeroconf.Browse(scanCtx, Service, Domain, entries)
+	// The resolver closes entries when a scan ends, but not when it fails
+	// before starting — no interface that can join the multicast group, say.
+	// Without a second way out, deliver would wait on a channel nobody will
+	// ever close, and `alpaca discover` would hang instead of reporting why.
+	// Closing entries here is not an option: on the normal path the resolver
+	// already has, and a second close panics.
+	close(quit)
 	<-done
 	return err
 }
 
 // deliver hands each usable answer to onResult until it returns false, then
-// calls stop. It keeps reading until entries is closed either way, so the
-// resolver's send never blocks — but nothing read after the stop is delivered.
-func deliver(entries <-chan *zeroconf.ServiceEntry, onResult func(Result) bool, stop func()) {
+// calls stop. It keeps reading after that, so the resolver's send never
+// blocks — but nothing read after the stop is delivered.
+//
+// It returns when entries is closed, or once quit is closed and entries has
+// nothing left buffered. quit must only be closed after the resolver has
+// stopped sending.
+func deliver(entries <-chan *zeroconf.ServiceEntry, quit <-chan struct{}, onResult func(Result) bool, stop func()) {
 	stopped := false
-	for entry := range entries {
+	handle := func(entry *zeroconf.ServiceEntry) {
 		if stopped {
-			continue
+			return
 		}
 		result := fromEntry(entry)
 		if result.ID == "" || len(result.Endpoints) == 0 {
-			continue // not one of ours, or unusable
+			return // not one of ours, or unusable
 		}
 		if !onResult(result) {
 			stopped = true
 			stop()
+		}
+	}
+
+	for {
+		select {
+		case entry, ok := <-entries:
+			if !ok {
+				return
+			}
+			handle(entry)
+		case <-quit:
+			// Answers that arrived just before the scan ended are still
+			// waiting in the buffer; they count.
+			for {
+				select {
+				case entry, ok := <-entries:
+					if !ok {
+						return
+					}
+					handle(entry)
+				default:
+					return
+				}
+			}
 		}
 	}
 }
