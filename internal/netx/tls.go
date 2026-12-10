@@ -11,13 +11,17 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/justin06lee/alpaca/internal/atomicfile"
 )
 
 // certLifetime is deliberately long. The certificate is pinned by fingerprint
@@ -119,7 +123,7 @@ func LoadOrCreateIdentity(dir string, hosts []string) (*Identity, error) {
 // error must not be mistaken for a first run.
 func fileMissing(path string) bool {
 	_, err := os.Stat(path)
-	return os.IsNotExist(err)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // CreateIdentity mints a fresh self-signed certificate and persists it,
@@ -176,12 +180,17 @@ func CreateIdentity(dir string, hosts []string) (*Identity, error) {
 
 	certPath := filepath.Join(dir, "server.crt")
 	keyPath := filepath.Join(dir, "server.key")
-	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
-		return nil, fmt.Errorf("write certificate: %w", err)
-	}
+	// Each file is replaced atomically: os.WriteFile truncates in place, so a
+	// crash mid-write would leave half a key that LoadOrCreateIdentity then
+	// refuses to load, and it keeps the old file's mode, so rotating over a
+	// key that had somehow become readable would leave it readable.
+	//
 	// The private key is the one file here that must never be world-readable.
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := atomicfile.Write(keyPath, keyPEM, 0o600); err != nil {
 		return nil, fmt.Errorf("write key: %w", err)
+	}
+	if err := atomicfile.Write(certPath, certPEM, 0o600); err != nil {
+		return nil, fmt.Errorf("write certificate: %w", err)
 	}
 
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
@@ -236,6 +245,15 @@ func PinnedClientConfig(fingerprint string) *tls.Config {
 		InsecureSkipVerify: true, //nolint:gosec // replaced by the pin below
 		MinVersion:         tls.VersionTLS12,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			// No pin means nothing to check the certificate against, and with
+			// the default checks off that must never read as "accept". It is
+			// refused like any other failure, but named for what it is: a
+			// profile linked without a fingerprint, not a changed certificate
+			// or an attack, which is what the mismatch below would claim.
+			if len(want) == 0 {
+				return errors.New("this profile has no certificate fingerprint to verify the server against; " +
+					"re-link with a fresh connect string from `alpaca serve`")
+			}
 			if len(rawCerts) == 0 {
 				return fmt.Errorf("server presented no certificate")
 			}

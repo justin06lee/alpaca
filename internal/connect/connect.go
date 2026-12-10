@@ -13,6 +13,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -92,6 +94,40 @@ func (b Bundle) validate() error {
 		return fmt.Errorf("connect string is missing the api key")
 	case len(b.LAN) == 0 && b.Public == "":
 		return fmt.Errorf("connect string carries no endpoints")
+	}
+	for _, endpoint := range b.LAN {
+		if err := validateEndpoint(endpoint); err != nil {
+			return err
+		}
+	}
+	if b.Public != "" {
+		if err := validateEndpoint(b.Public); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateEndpoint checks that an endpoint is a dialable host:port.
+//
+// The bundle is saved into a profile as-is and only used much later, at dial
+// time, where a malformed address surfaces as a network error that says
+// nothing about the connect string it came from. Catching it here puts the
+// blame where the user can act on it.
+func validateEndpoint(endpoint string) error {
+	// Whitespace and control characters are never part of an address; left in,
+	// they end up inside a URL or on a terminal.
+	unprintable := strings.ContainsFunc(endpoint, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" || unprintable {
+		return fmt.Errorf("connect string has a malformed endpoint %q: expected host:port", endpoint)
+	}
+	// ParseUint rather than Atoi so a sign is rejected along with everything
+	// else that is not a plain port number.
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Errorf("connect string endpoint %q has an invalid port: expected a number from 1 to 65535", endpoint)
 	}
 	return nil
 }

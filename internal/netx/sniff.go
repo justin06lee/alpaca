@@ -60,9 +60,6 @@ func (s *Sniffer) TLS() net.Listener { return s.tls }
 // Plain returns the listener receiving everything else.
 func (s *Sniffer) Plain() net.Listener { return s.plain }
 
-// Addr reports the underlying listener's address.
-func (s *Sniffer) Addr() net.Addr { return s.inner.Addr() }
-
 // Close shuts down the sniffer and the listener beneath it. Both virtual
 // listeners then return net.ErrClosed from Accept.
 func (s *Sniffer) Close() error {

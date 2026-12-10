@@ -12,11 +12,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/justin06lee/alpaca/internal/atomicfile"
 )
 
 const (
@@ -87,9 +91,6 @@ func ensureDir(path string) error {
 }
 
 // writeJSON atomically serializes v to path with 0600 permissions.
-//
-// The temp file is created in the destination directory so the rename stays on
-// one filesystem, where it is atomic.
 func writeJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -100,36 +101,14 @@ func writeJSON(path string, v any) error {
 	if err := ensureDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once the rename succeeds
-
-	if err := tmp.Chmod(filePerm); err != nil {
-		tmp.Close()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("install %s: %w", filepath.Base(path), err)
-	}
-	return nil
+	return atomicfile.Write(path, data, filePerm)
 }
 
 // readJSON loads path into v. It reports whether the file existed; a missing
 // file is not an error, so callers can fall back to defaults.
 func readJSON(path string, v any) (bool, error) {
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {

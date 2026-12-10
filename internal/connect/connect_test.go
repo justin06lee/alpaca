@@ -1,6 +1,9 @@
 package connect
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -100,6 +103,104 @@ func TestEncodeRequiresEssentials(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := b.Encode(); err == nil {
 				t.Fatalf("Encode(%+v) succeeded, want error", b)
+			}
+		})
+	}
+}
+
+// encodeUnchecked builds a connect string without Encode's validation, the way
+// a hand-assembled or damaged one would arrive at Decode.
+func encodeUnchecked(t *testing.T, b Bundle) string {
+	t.Helper()
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return Scheme + ":" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// An endpoint that is not host:port used to be accepted, saved into the
+// profile by `alpaca link`, and only fail later as an opaque dial error.
+func TestMalformedEndpointsAreRejected(t *testing.T) {
+	bad := []struct {
+		name     string
+		endpoint string
+	}{
+		{"no port", "example.com"},
+		{"bare ip", "192.168.1.20"},
+		{"empty host", ":8080"},
+		{"empty port", "host:"},
+		{"empty string", ""},
+		{"port zero", "host:0"},
+		{"port too large", "host:65536"},
+		{"negative port", "host:-1"},
+		{"signed port", "host:+8080"},
+		{"named port", "host:http"},
+		{"url instead of address", "http://host:8080"},
+		{"trailing path", "host:8080/v1"},
+		{"unbracketed ipv6", "fd00::1:8080"},
+		{"inner space", "ho st:8080"},
+		{"trailing newline", "host:8080\n"},
+		{"tab", "host\t:8080"},
+		{"control character", "host\x1b[31m:8080"},
+		{"nul", "host\x00:8080"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			asLAN := sample()
+			asLAN.LAN = []string{"192.168.1.20:8080", tc.endpoint}
+			asPublic := sample()
+			asPublic.Public = tc.endpoint
+
+			for where, b := range map[string]Bundle{"lan": asLAN, "public": asPublic} {
+				// An empty public endpoint just means there is none.
+				if where == "public" && tc.endpoint == "" {
+					continue
+				}
+				if _, err := b.Encode(); err == nil {
+					t.Errorf("Encode accepted %s endpoint %q", where, tc.endpoint)
+				}
+				_, err := Decode(encodeUnchecked(t, b))
+				if err == nil {
+					t.Errorf("Decode accepted %s endpoint %q", where, tc.endpoint)
+					continue
+				}
+				// %q, so the user can see which endpoint — and any invisible
+				// character in it.
+				if !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.endpoint)) {
+					t.Errorf("error %q does not name the %s endpoint %q", err, where, tc.endpoint)
+				}
+			}
+		})
+	}
+}
+
+func TestWellFormedEndpointsAreAccepted(t *testing.T) {
+	good := []string{
+		"192.168.1.20:8080",
+		"100.64.0.7:8080",
+		"workshop.local:8080",
+		"example.com:443",
+		"localhost:1",
+		"host:65535",
+		"[fd00::1]:8080",
+		"[::1]:8080",
+		"[fe80::1%en0]:8080",
+	}
+	for _, endpoint := range good {
+		t.Run(endpoint, func(t *testing.T) {
+			asLAN := Bundle{ID: "i", Key: "k", LAN: []string{endpoint}}
+			asPublic := Bundle{ID: "i", Key: "k", Public: endpoint}
+
+			for where, b := range map[string]Bundle{"lan": asLAN, "public": asPublic} {
+				encoded, err := b.Encode()
+				if err != nil {
+					t.Errorf("Encode rejected %s endpoint %q: %v", where, endpoint, err)
+					continue
+				}
+				if _, err := Decode(encoded); err != nil {
+					t.Errorf("Decode rejected %s endpoint %q: %v", where, endpoint, err)
+				}
 			}
 		})
 	}
