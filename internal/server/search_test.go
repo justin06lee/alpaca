@@ -447,6 +447,103 @@ func TestUnofferedSearchCallWithoutAProviderIsAnswered(t *testing.T) {
 	}
 }
 
+// blockingSearch is a lookup that is still running: it reports that it was
+// called, then waits for its context to end.
+type blockingSearch struct {
+	reached chan struct{}
+}
+
+func (b *blockingSearch) Name() string { return "blocking" }
+func (b *blockingSearch) Search(ctx context.Context, _ string, _ int) ([]search.Result, error) {
+	select {
+	case b.reached <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A client can also leave while the gateway is searching on its behalf. The
+// search then fails with the request's own cancellation, which is no more a
+// search outage than a cancelled generation is an Ollama outage.
+func TestClientHangingUpDuringASearchIsQuiet(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			provider := &blockingSearch{reached: make(chan struct{}, 1)}
+			handler, _ := scriptedDaemon(t, toolCallTurn("q"), answerTurn("never sent"))
+			base, logs := newLoggedGateway(t, provider, handler)
+
+			hangUpOnce(t, base, http.MethodPost, "/v1/chat/completions",
+				fmt.Sprintf(`{"model":"m","stream":%v,"messages":[{"role":"user","content":"hi"}]}`, stream),
+				provider.reached)
+
+			log := logs.waitForRequestLog(t)
+			assertQuietDeparture(t, log)
+			if !strings.Contains(log, "web search failed") {
+				t.Errorf("the abandoned search left no trace at all:\n%s", log)
+			}
+		})
+	}
+}
+
+// Likewise during the /api/show round-trip that decides whether to offer the
+// tool in the first place.
+func TestClientHangingUpDuringTheCapabilityLookupIsQuiet(t *testing.T) {
+	base, logs, reached := newStalledGateway(t, newStubSearch())
+
+	hangUpOnce(t, base, http.MethodPost, "/v1/chat/completions",
+		`{"model":"m","messages":[{"role":"user","content":"hi"}]}`, reached)
+
+	log := logs.waitForRequestLog(t)
+	assertQuietDeparture(t, log)
+	if !strings.Contains(log, "tool capability lookup failed") {
+		t.Errorf("the abandoned lookup left no trace at all:\n%s", log)
+	}
+}
+
+// Both stay warnings when the client is still there to be let down.
+func TestSearchSideFailuresStillWarnWhileTheClientIsPresent(t *testing.T) {
+	t.Run("search", func(t *testing.T) {
+		provider := newStubSearch()
+		provider.err = fmt.Errorf("searxng: connection refused")
+		handler, _ := scriptedDaemon(t, toolCallTurn("q"), answerTurn("I could not check."))
+		base, logs := newLoggedGateway(t, provider, handler)
+
+		resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+			`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+
+		log := logs.waitForRequestLog(t)
+		if !strings.Contains(log, `level=WARN msg="web search failed"`) {
+			t.Errorf("the search failure was not logged as a warning:\n%s", log)
+		}
+	})
+
+	t.Run("capability lookup", func(t *testing.T) {
+		base, logs := newLoggedGateway(t, newStubSearch(), func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/show" {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"error":"show is broken"}`)
+				return
+			}
+			fmt.Fprint(w, answerTurn("hi"))
+		})
+
+		resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+			`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+
+		log := logs.waitForRequestLog(t)
+		if !strings.Contains(log, `level=WARN msg="tool capability lookup failed"`) {
+			t.Errorf("the lookup failure was not logged as a warning:\n%s", log)
+		}
+	})
+}
+
 // Ollama sends tool arguments as a JSON object; some builds send a JSON string.
 // Both must yield the same query.
 func TestToolArgumentsAcceptObjectOrString(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/search"
 )
 
 const testKey = "alp_testkeytestkeytestkeytestkey00"
@@ -424,8 +425,8 @@ func (b *logBuffer) waitForRequestLog(t *testing.T) string {
 }
 
 // newLoggedGateway is newGateway with the gateway's log captured, debug level
-// included.
-func newLoggedGateway(t *testing.T, daemon http.HandlerFunc) (string, *logBuffer) {
+// included. provider may be nil for a gateway without web search.
+func newLoggedGateway(t *testing.T, provider search.Provider, daemon http.HandlerFunc) (string, *logBuffer) {
 	t.Helper()
 
 	upstream := httptest.NewServer(daemon)
@@ -439,6 +440,7 @@ func newLoggedGateway(t *testing.T, daemon http.HandlerFunc) (string, *logBuffer
 	logs := &logBuffer{}
 	srv := New(Options{
 		Ollama: client, APIKey: testKey, ID: "server-id", Name: "test-box", Version: "test",
+		Search: provider,
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 
@@ -450,12 +452,12 @@ func newLoggedGateway(t *testing.T, daemon http.HandlerFunc) (string, *logBuffer
 // newStalledGateway fronts a daemon that is still working: it sends the given
 // frames, reports that the gateway's call arrived, and then holds the response
 // open until the gateway hangs up.
-func newStalledGateway(t *testing.T, frames ...string) (string, *logBuffer, <-chan struct{}) {
+func newStalledGateway(t *testing.T, provider search.Provider, frames ...string) (string, *logBuffer, <-chan struct{}) {
 	t.Helper()
 	reached := make(chan struct{}, 1)
 	release := make(chan struct{})
 
-	base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+	base, logs := newLoggedGateway(t, provider, func(w http.ResponseWriter, r *http.Request) {
 		// A server only notices its peer leaving once the request body has
 		// been read to the end.
 		io.Copy(io.Discard, r.Body)
@@ -478,6 +480,45 @@ func newStalledGateway(t *testing.T, frames ...string) (string, *logBuffer, <-ch
 	// handlers, and a test that failed early would otherwise leave one parked.
 	t.Cleanup(func() { close(release) })
 	return base, logs, reached
+}
+
+// hangUpOnce sends a request and cancels it as soon as reached reports that
+// the gateway has got as far as the call under test.
+func hangUpOnce(t *testing.T, base, method, path, body string, reached <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testKey)
+
+	failed := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			// A stream that had already begun fails on the body instead.
+			_, err = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		failed <- err
+	}()
+
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway never got as far as the call that was meant to be interrupted")
+	}
+	cancel()
+	if err := <-failed; err == nil {
+		t.Fatal("the request completed although it was cancelled")
+	}
 }
 
 // assertQuietDeparture checks that a client hanging up was noted at debug level
@@ -513,38 +554,8 @@ func TestClientHangingUpBeforeAnyReplyIsNotAnUpstreamFailure(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			base, logs, reached := newStalledGateway(t)
-
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var body io.Reader
-			if tc.body != "" {
-				body = strings.NewReader(tc.body)
-			}
-			req, err := http.NewRequestWithContext(ctx, tc.method, base+tc.path, body)
-			if err != nil {
-				t.Fatalf("new request: %v", err)
-			}
-			req.Header.Set("Authorization", "Bearer "+testKey)
-
-			failed := make(chan error, 1)
-			go func() {
-				resp, err := http.DefaultClient.Do(req)
-				if err == nil {
-					resp.Body.Close()
-				}
-				failed <- err
-			}()
-
-			select {
-			case <-reached:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the gateway never called the daemon")
-			}
-			cancel()
-			if err := <-failed; err == nil {
-				t.Fatal("the request completed although it was cancelled")
-			}
+			base, logs, reached := newStalledGateway(t, nil)
+			hangUpOnce(t, base, tc.method, tc.path, tc.body, reached)
 
 			log := logs.waitForRequestLog(t)
 			assertQuietDeparture(t, log)
@@ -558,7 +569,7 @@ func TestClientHangingUpBeforeAnyReplyIsNotAnUpstreamFailure(t *testing.T) {
 // The same once tokens are flowing: there is nobody to send an error frame to,
 // and nothing went wrong that is worth a warning.
 func TestClientHangingUpMidStreamIsNotAStreamFailure(t *testing.T) {
-	base, logs, _ := newStalledGateway(t, `{"message":{"role":"assistant","content":"partial"},"done":false}`)
+	base, logs, _ := newStalledGateway(t, nil, `{"message":{"role":"assistant","content":"partial"},"done":false}`)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -596,7 +607,7 @@ func TestClientHangingUpMidStreamIsNotAStreamFailure(t *testing.T) {
 // an upstream failure must stay as loud as it was.
 func TestGenuineUpstreamFailuresAreStillLogged(t *testing.T) {
 	t.Run("before the first token", func(t *testing.T) {
-		base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		base, logs := newLoggedGateway(t, nil, func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, "this is not a stream frame\n")
 		})
 
@@ -618,7 +629,7 @@ func TestGenuineUpstreamFailuresAreStillLogged(t *testing.T) {
 	})
 
 	t.Run("mid-stream", func(t *testing.T) {
-		base, logs := newLoggedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		base, logs := newLoggedGateway(t, nil, func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"message":{"content":"partial"},"done":false}`+"\n")
 			fmt.Fprint(w, `{"error":"gpu ran out of memory"}`+"\n")
 		})

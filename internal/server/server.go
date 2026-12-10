@@ -86,7 +86,8 @@ func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 	if err != nil {
 		// Do not cache a failure — the daemon may be momentarily unreachable,
 		// and the next request should try again rather than be stuck at false.
-		s.log.Warn("tool capability lookup failed", "model", model, "err", err)
+		s.log.Log(ctx, levelUnlessGone(ctx, slog.LevelWarn),
+			"tool capability lookup failed", "model", model, "err", err)
 		return false
 	}
 
@@ -102,6 +103,16 @@ func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 	s.toolCapable[model] = supported
 	s.capMu.Unlock()
 	return supported
+}
+
+// levelUnlessGone picks the level for reporting a failed call made on a
+// client's behalf: the given one, or debug when ctx is already done. A lookup
+// cut short because the client hung up did not fail in any way worth raising.
+func levelUnlessGone(ctx context.Context, level slog.Level) slog.Level {
+	if ctx.Err() != nil {
+		return slog.LevelDebug
+	}
+	return level
 }
 
 // Handler returns the fully wired HTTP handler.

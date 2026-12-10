@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -103,7 +104,10 @@ func (s *Server) runSearchCall(ctx context.Context, call ollama.ToolCall) (strin
 
 	results, err := s.opts.Search.Search(searchCtx, query, limit)
 	if err != nil {
-		s.log.Warn("web search failed", "query", query, "error", err)
+		// Judged on ctx, not searchCtx: a search that ran out its own timeout
+		// is a real failure, one abandoned with the request is not.
+		s.log.Log(ctx, levelUnlessGone(ctx, slog.LevelWarn),
+			"web search failed", "query", query, "error", err)
 		// The model gets a plain-language failure so it can fall back to its
 		// own knowledge instead of stalling.
 		return fmt.Sprintf("The web search for %q failed: %v. Answer from what you know, "+
