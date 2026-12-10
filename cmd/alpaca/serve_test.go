@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/justin06lee/alpaca/internal/connect"
 )
@@ -255,3 +256,34 @@ type reworded struct{ cause error }
 
 func (r reworded) Error() string { return "adresse déjà utilisée" }
 func (r reworded) Unwrap() error { return r.cause }
+
+// Both ways out of serve wait here for the router to be told the forward is
+// gone, and neither may hang on a router that never answers.
+func TestWaitForRelease(t *testing.T) {
+	if !waitForRelease(nil, time.Hour) {
+		t.Error("no port forward to release was reported as a timeout")
+	}
+
+	released := make(chan struct{})
+	close(released)
+	if !waitForRelease(released, time.Hour) {
+		t.Error("a forward already released was reported as a timeout")
+	}
+
+	later := make(chan struct{})
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		close(later)
+	}()
+	if !waitForRelease(later, 10*time.Second) {
+		t.Error("a release that arrived inside the limit was reported as a timeout")
+	}
+
+	start := time.Now()
+	if waitForRelease(make(chan struct{}), 30*time.Millisecond) {
+		t.Error("a release that never came was reported as done")
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("gave up after %s, far past the limit", waited)
+	}
+}

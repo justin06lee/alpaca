@@ -336,27 +336,44 @@ alpaca serve — expose the local ollama daemon as a networked API
 
 	// --- run --------------------------------------------------------------
 
+	// A listener dying and ctrl-c leave by the same door. Returning straight
+	// from the first skipped the wait below, so the process exited with the
+	// router's port forward still open.
+	var stopped error
 	select {
 	case err := <-serveErr:
-		return fmt.Errorf("server stopped: %w", err)
+		stopped = fmt.Errorf("server stopped: %w", err)
+		// Maintain releases the forward when the context ends, which nothing
+		// else is going to do on this path.
+		stop()
 	case <-ctx.Done():
+		fmt.Fprintln(os.Stderr, "\nshutting down…")
 	}
 
-	fmt.Fprintln(os.Stderr, "\nshutting down…")
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
 	_ = plainSrv.Shutdown(shutdownCtx)
 	_ = tlsSrv.Shutdown(shutdownCtx)
 	// Wait for Maintain to release the port forward: exiting first would leave
 	// the hole in the router open until the lease expires on its own.
-	if maintainDone != nil {
-		select {
-		case <-maintainDone:
-		case <-time.After(6 * time.Second):
-			log.Warn("gave up waiting for the router to release the port forward")
-		}
+	if !waitForRelease(maintainDone, 6*time.Second) {
+		log.Warn("gave up waiting for the router to release the port forward")
 	}
-	return nil
+	return stopped
+}
+
+// waitForRelease blocks until done closes, and reports false if limit passes
+// first. A nil channel means there is no port forward to wait for.
+func waitForRelease(done <-chan struct{}, limit time.Duration) bool {
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
 }
 
 // wsaeaddrinuse is Winsock's "address in use". Windows reports that rather
