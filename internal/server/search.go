@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -75,6 +76,14 @@ func (s *Server) runSearchCall(ctx context.Context, call ollama.ToolCall) (strin
 		// turn: it usually recovers and answers directly.
 		return fmt.Sprintf("There is no tool named %q. Answer using what you already know.",
 			call.Function.Name), toolRound{Err: fmt.Errorf("unknown tool %q", call.Function.Name)}
+	}
+
+	if !s.searchEnabled() {
+		// The tool is only offered when there is a provider, but nothing stops
+		// a model or daemon from emitting the call anyway — and calling a nil
+		// provider would panic mid-turn.
+		return "Web search is not available on this server. Answer from what you know.",
+			toolRound{Err: errors.New("web search is not enabled on this server")}
 	}
 
 	query, ok := call.Function.StringArg("query")

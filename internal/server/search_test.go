@@ -390,6 +390,63 @@ func TestToolCallWithoutQueryIsHandled(t *testing.T) {
 	}
 }
 
+// The tool is only offered when search is enabled, but a model can emit a
+// web_search call regardless. With no provider that was a call on a nil
+// interface: a panic, surfacing as a 500 or as a stream cut off mid-reply.
+func TestUnofferedSearchCallWithoutAProviderIsAnswered(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			handler, seen := scriptedDaemon(t, toolCallTurn("anything"), answerTurn("From ", "memory."))
+			base := newSearchGateway(t, nil, handler)
+
+			resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+				fmt.Sprintf(`{"model":"m","stream":%v,"messages":[{"role":"user","content":"hi"}]}`, stream))
+			if resp.StatusCode != http.StatusOK {
+				raw, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d, body = %s", resp.StatusCode, raw)
+			}
+
+			var content strings.Builder
+			if stream {
+				events := sseEvents(t, resp.Body)
+				if len(events) == 0 || events[len(events)-1] != "[DONE]" {
+					t.Fatalf("stream did not terminate with [DONE]: %v", events)
+				}
+				for _, ev := range events[:len(events)-1] {
+					var chunk chunkResponse
+					if err := json.Unmarshal([]byte(ev), &chunk); err != nil {
+						t.Fatalf("bad chunk %q: %v", ev, err)
+					}
+					for _, c := range chunk.Choices {
+						content.WriteString(c.Delta.Content)
+					}
+				}
+			} else {
+				var out completionResponse
+				if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if len(out.Choices) != 1 {
+					t.Fatalf("response = %+v", out)
+				}
+				content.WriteString(out.Choices[0].Message.Content)
+			}
+			if content.String() != "From memory." {
+				t.Errorf("content = %q, want the model's own answer", content.String())
+			}
+
+			// The model must have been told why its call went nowhere.
+			if len(*seen) != 2 {
+				t.Fatalf("daemon called %d times, want 2", len(*seen))
+			}
+			second, _ := json.Marshal((*seen)[1])
+			if !strings.Contains(string(second), "not available on this server") {
+				t.Errorf("model was not told search is unavailable:\n%s", second)
+			}
+		})
+	}
+}
+
 // Ollama sends tool arguments as a JSON object; some builds send a JSON string.
 // Both must yield the same query.
 func TestToolArgumentsAcceptObjectOrString(t *testing.T) {
