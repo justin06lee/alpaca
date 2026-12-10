@@ -37,7 +37,7 @@ const maxLANHints = 4
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca serve — expose the local ollama daemon as a networked API
 
   --port N          port to listen on (default 8080; 0 picks a free one)

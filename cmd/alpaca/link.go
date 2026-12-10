@@ -18,7 +18,7 @@ import (
 func runLink(args []string) error {
 	fs := flag.NewFlagSet("link", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca link — save a server so this machine can reach it
 
   alpaca link alpaca1:...      paste the string printed by `+"`alpaca serve`"+`

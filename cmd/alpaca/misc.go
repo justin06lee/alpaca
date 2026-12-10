@@ -25,7 +25,7 @@ import (
 func runAsk(args []string) error {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca ask — one-shot question, answer printed to stdout
 
   alpaca ask "why is the sky blue?"
@@ -158,7 +158,7 @@ func readPrompt(args []string) (string, error) {
 func runModels(args []string) error {
 	fs := flag.NewFlagSet("models", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(os.Stderr, strings.TrimLeft(`
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca models — list models the target can run
 
   --local          list models installed in the local ollama daemon
@@ -352,7 +352,7 @@ func runProfiles(args []string) error {
 		// profiles takes subcommands rather than flags, so there is no flag
 		// set to notice a request for help; without this it was answered with
 		// `unknown subcommand "--help"`.
-		profilesUsage()
+		profilesUsage(os.Stdout)
 		return errHelp
 
 	case "list":
@@ -399,8 +399,8 @@ func runProfiles(args []string) error {
 	}
 }
 
-func profilesUsage() {
-	fmt.Fprint(os.Stderr, strings.TrimLeft(`
+func profilesUsage(w io.Writer) {
+	fmt.Fprint(w, strings.TrimLeft(`
 alpaca profiles — manage saved servers
 
   alpaca profiles                 list them; * marks the default
