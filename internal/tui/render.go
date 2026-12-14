@@ -75,11 +75,11 @@ var (
 
 	styleGreeting = lipgloss.NewStyle().Foreground(colorText)
 
+	// A value in the composer's controls row: plain text, like a status
+	// line, between muted labels.
+	styleControl = lipgloss.NewStyle().Foreground(colorText)
+
 	// The composer's frame, quiet until it has focus.
-	// The composer's controls sit on a slightly lifted tone rather than in
-	// boxes; one that cannot be used drops back to faint text.
-	styleControl    = lipgloss.NewStyle().Foreground(colorText).Background(lipgloss.Color("#2A231E"))
-	styleControlOff = lipgloss.NewStyle().Foreground(colorFaint)
 
 	styleComposer = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -405,7 +405,9 @@ func (m *Model) header() string {
 func (m *Model) statusBar() string {
 	pad := strings.Repeat(" ", uiPadX)
 	avail := m.width - 2*uiPadX
-	if m.status != "" {
+	// While the controls row has the keyboard its keys outrank a passing
+	// note, though not an error.
+	if m.status != "" && (m.ctlFocus < 0 || m.statusErr) {
 		style := styleMuted
 		if m.statusErr {
 			style = styleError
@@ -415,6 +417,8 @@ func (m *Model) statusBar() string {
 
 	var parts []string
 	switch {
+	case m.ctlFocus >= 0:
+		parts = append(parts, m.controlsKeys())
 	case m.streaming:
 		parts = append(parts, styleWarn.Render("streaming"))
 	case m.editFrom >= 0:

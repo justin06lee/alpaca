@@ -13,9 +13,11 @@ import (
 )
 
 // The composer's foot carries three controls: the model, how hard it thinks,
-// and whether it may search the web. Each is a chip; clicking one opens its
-// choices just above it (the model chip opens the model picker), and each has
-// a key — ctrl+p, ctrl+t, shift+tab.
+// and whether it may search the web. They are plain text, the way a status
+// line is. ↓ from the last line of the text moves onto them; ←/→ or h/l move
+// along them; enter opens one, spelling out its choices in place (the model
+// opens the model picker); esc or ↑ goes back. A click does the same, and
+// each has a key of its own — ctrl+p, ctrl+t, shift+tab.
 
 type controlKind int
 
@@ -112,140 +114,263 @@ func (m *Model) toggleSearch() tea.Cmd {
 	return m.setSearchAllowed(!m.searchAllowed())
 }
 
-// chip is one control as drawn: its kind and its plain text.
-type chip struct {
+// control is one of the three as drawn: its kind, the muted label before it
+// and the value. off marks web search on a server that has none.
+type control struct {
 	kind  controlKind
-	text  string
-	style lipgloss.Style
+	label string
+	value string
+	off   bool
 }
 
-// chips are the three controls in order.
-func (m *Model) chips() []chip {
+// controls are the three, in order.
+func (m *Model) controls() []control {
 	model := m.sess.Model
 	if model == "" {
 		model = "choose a model"
 	}
-	out := []chip{
-		{kind: ctlModel, text: " " + model + " ▾ ", style: styleControl},
-		{kind: ctlEffort, text: " effort " + effortLabel(m.effort()) + " ▾ ", style: styleControl},
-	}
+	search := control{kind: ctlSearch, label: "web search", value: "on"}
 	switch {
 	case m.searchKnown && !m.searchOnServer:
-		out = append(out, chip{kind: ctlNone, text: " no web search ", style: styleControlOff})
-	case m.searchAllowed():
-		out = append(out, chip{kind: ctlSearch, text: " web search on ▾ ", style: styleControl})
-	default:
-		out = append(out, chip{kind: ctlSearch, text: " web search off ▾ ", style: styleControl})
+		search = control{kind: ctlSearch, value: "no web search", off: true}
+	case !m.searchAllowed():
+		search.value = "off"
+	}
+	return []control{
+		{kind: ctlModel, value: model},
+		{kind: ctlEffort, label: "effort", value: effortLabel(m.effort())},
+		search,
+	}
+}
+
+// ctlSpan is where a control, or one of the open control's choices, sits:
+// columns within the row while it is built, on screen once located.
+type ctlSpan struct {
+	kind controlKind
+	// choice is the index into the open menu's items, or -1 for the control.
+	choice int
+	x0, x1 int
+}
+
+// seg is a run of the row in one style.
+type seg struct {
+	text  string
+	style lipgloss.Style
+	span  *ctlSpan
+}
+
+const ctlSep = "  ·  "
+
+// controlSegs lays the controls out as plain runs of text: muted labels,
+// values in the text colour, the focused control lit the way a focused
+// attachment chip is, and the open one spelled out as its choices in place.
+// modelRoom, when positive, caps the model name's width.
+func (m *Model) controlSegs(modelRoom int) []seg {
+	var out []seg
+	for i, c := range m.controls() {
+		if i > 0 {
+			out = append(out, seg{text: ctlSep, style: styleFaint})
+		}
+		if m.menu != nil && m.menu.kind == c.kind {
+			out = append(out, seg{text: c.label, style: styleStatusKey})
+			for j, label := range m.menu.labels {
+				style := styleMuted
+				switch {
+				case j == m.menu.cursor:
+					style = styleChipFocused
+				case m.menu.items[j] == m.menu.current:
+					style = styleControl
+				}
+				out = append(out, seg{text: "  "})
+				out = append(out, seg{text: label, style: style, span: &ctlSpan{kind: c.kind, choice: j}})
+			}
+			continue
+		}
+		value := c.value
+		if c.kind == ctlModel && modelRoom > 0 && lipgloss.Width(value) > modelRoom {
+			value = truncate(value, maxInt(2, modelRoom))
+		}
+		span := &ctlSpan{kind: c.kind, choice: -1}
+		if i == m.ctlFocus && m.menu == nil {
+			text := value
+			if c.label != "" {
+				text = c.label + " " + value
+			}
+			out = append(out, seg{text: text, style: styleChipFocused, span: span})
+			continue
+		}
+		valueStyle := styleControl
+		if c.off {
+			valueStyle = styleFaint
+		}
+		if c.label != "" {
+			out = append(out, seg{text: c.label + " ", style: styleMuted, span: span})
+			span = &ctlSpan{kind: c.kind, choice: -1}
+		}
+		out = append(out, seg{text: value, style: valueStyle, span: span})
 	}
 	return out
 }
 
-// controlsRow draws the chips, with "? for keys" at the far right when there
-// is room for it.
-func (m *Model) controlsRow(width int) string {
-	var parts []string
-	m.drawnChips = m.drawnChips[:0]
-	for i, c := range m.chips() {
-		if i == 0 {
-			// A long model name gives way before the other controls do.
-			if room := width - 2 - m.otherChipsWidth(); lipgloss.Width(c.text) > room && room > 6 {
-				c.text = truncate(c.text, room-1) + " "
-			}
-		}
-		m.drawnChips = append(m.drawnChips, c)
-		parts = append(parts, c.style.Render(c.text))
-	}
-	row := strings.Join(parts, "  ")
-	const hint = "? for keys"
-	if gap := width - lipgloss.Width(row) - len(hint); gap >= 3 {
-		row += strings.Repeat(" ", gap) + styleFaint.Render(hint)
-	}
-	return row
-}
-
-func (m *Model) otherChipsWidth() int {
+func segsWidth(segs []seg) int {
 	n := 0
-	for _, c := range m.chips()[1:] {
-		n += lipgloss.Width(c.text) + 2
+	for _, s := range segs {
+		n += lipgloss.Width(s.text)
 	}
 	return n
 }
 
-// chipSpan is where a chip landed on screen.
-type chipSpan struct {
-	kind   controlKind
-	x0, x1 int
+// controlsKeys are the keys for the controls row while it has the keyboard,
+// shown on the status bar the way an editor shows its mode there.
+func (m *Model) controlsKeys() string {
+	pairs := [][2]string{{"←/→ h/l", "move"}, {"enter", "open"}, {"esc", "back"}}
+	if m.menu != nil {
+		pairs = [][2]string{{"←/→ h/l", "choose"}, {"enter", "set"}, {"esc", "back"}}
+	}
+	parts := make([]string, len(pairs))
+	for i, p := range pairs {
+		parts[i] = styleStatusKey.Render(p[0]) + styleMuted.Render(" "+p[1])
+	}
+	return strings.Join(parts, styleMuted.Render(" · "))
 }
 
-// locateChips finds the controls row in a rendered frame. The frame is the
-// only place their position is known: the composer moves between the
+// controlsRow draws the controls, with "? for keys" at the far right when
+// there is room for it, and records where each control landed in the row.
+func (m *Model) controlsRow(width int) string {
+	segs := m.controlSegs(0)
+	if over := segsWidth(segs) - width; over > 0 {
+		// A long model name gives way before the other controls do.
+		name := lipgloss.Width(m.controls()[0].value)
+		segs = m.controlSegs(maxInt(6, name-over))
+	}
+	var b strings.Builder
+	m.drawnSpans = m.drawnSpans[:0]
+	x := 0
+	for _, s := range segs {
+		w := lipgloss.Width(s.text)
+		if s.span != nil {
+			sp := *s.span
+			sp.x0, sp.x1 = x, x+w
+			// A label and its value are one control to the mouse.
+			if n := len(m.drawnSpans); n > 0 && sp.choice < 0 && m.drawnSpans[n-1].kind == sp.kind && m.drawnSpans[n-1].choice < 0 {
+				m.drawnSpans[n-1].x1 = sp.x1
+			} else {
+				m.drawnSpans = append(m.drawnSpans, sp)
+			}
+		}
+		b.WriteString(s.style.Render(s.text))
+		x += w
+	}
+	row := b.String()
+	const hint = "? for keys"
+	if m.ctlFocus < 0 && width-x-len(hint) >= 3 {
+		row += strings.Repeat(" ", width-x-len(hint)) + styleFaint.Render(hint)
+	}
+	row = truncate(row, width)
+	m.drawnRow = ansi.Strip(row)
+	return row
+}
+
+// locateControls finds the controls row in a rendered frame. The frame is
+// the only place its position is known: the composer moves between the
 // welcome screen, the slide and the chat.
-func (m *Model) locateChips(frame string) {
-	m.chipRow, m.chipSpans = -1, nil
-	chips := m.drawnChips
-	if len(chips) < 2 {
+func (m *Model) locateControls(frame string) {
+	m.ctlRow, m.ctlSpans = -1, m.ctlSpans[:0]
+	if m.drawnRow == "" {
 		return
 	}
-	key := chips[1].text
 	lines := strings.Split(ansi.Strip(frame), "\n")
 	for y := len(lines) - 1; y >= 0; y-- {
-		line := lines[y]
-		if !strings.Contains(line, key) {
+		at := strings.Index(lines[y], m.drawnRow)
+		if at < 0 {
 			continue
 		}
-		m.chipRow = y
-		from := 0
-		for _, c := range chips {
-			text := c.text
-			at := strings.Index(line[from:], text)
-			if at < 0 {
-				continue
+		left := lipgloss.Width(lines[y][:at])
+		m.ctlRow = y
+		for _, s := range m.drawnSpans {
+			if s.x1 > lipgloss.Width(m.drawnRow) {
+				break // cut off on a narrow screen
 			}
-			at += from
-			x0 := lipgloss.Width(line[:at])
-			m.chipSpans = append(m.chipSpans, chipSpan{kind: c.kind, x0: x0, x1: x0 + lipgloss.Width(text)})
-			from = at + len(text)
+			s.x0 += left
+			s.x1 += left
+			m.ctlSpans = append(m.ctlSpans, s)
 		}
 		return
 	}
 }
 
-// controlMenu is an open dropdown of choices for one control.
+// controlMenu is the open control's choices, spelled out in the row.
 type controlMenu struct {
-	kind   controlKind
-	items  []string // values
-	labels []string
-	cursor int
-	// x is the left edge of the chip it hangs from.
-	x int
+	kind    controlKind
+	items   []string // values
+	labels  []string
+	current string // the value in force
+	cursor  int
 }
 
-func (m *Model) openControlMenu(kind controlKind, x int) tea.Cmd {
+// focusControls moves the keyboard from the text onto the controls row.
+func (m *Model) focusControls(i int) {
+	m.ctlFocus = i
+	m.input.Blur()
+}
+
+// atLastInputRow reports whether the text's cursor is on its bottom row,
+// soft-wrapped rows included, where ↓ has nowhere left to go in the text.
+func (m *Model) atLastInputRow() bool {
+	info := m.input.LineInfo()
+	return m.input.Line() == m.input.LineCount()-1 && info.RowOffset >= info.Height-1
+}
+
+// leaveControls hands the keyboard back to the text.
+func (m *Model) leaveControls() {
+	m.ctlFocus = -1
+	m.menu = nil
+	m.input.Focus()
+}
+
+// focusInput refocuses the text unless the controls row holds the keyboard.
+func (m *Model) focusInput() {
+	if m.ctlFocus < 0 {
+		m.input.Focus()
+	}
+}
+
+func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
+	for i, c := range m.controls() {
+		if c.kind == kind {
+			m.focusControls(i)
+		}
+	}
 	switch kind {
 	case ctlModel:
+		m.leaveControls()
 		return m.openModelPicker()
 	case ctlEffort:
-		menu := &controlMenu{kind: kind, items: effortLevels, x: x}
+		menu := &controlMenu{kind: kind, items: effortLevels, current: m.effort()}
 		for i, e := range effortLevels {
 			menu.labels = append(menu.labels, effortLabel(e))
-			if e == m.effort() {
+			if e == menu.current {
 				menu.cursor = i
 			}
 		}
 		m.menu = menu
 	case ctlSearch:
-		menu := &controlMenu{kind: kind, items: []string{"on", "off"}, labels: []string{"on", "off"}, x: x}
+		if m.searchKnown && !m.searchOnServer {
+			return m.setStatus("this server has no web search", true)
+		}
+		menu := &controlMenu{kind: kind, items: []string{"on", "off"}, labels: []string{"on", "off"}, current: "on"}
 		if !m.searchAllowed() {
-			menu.cursor = 1
+			menu.cursor, menu.current = 1, "off"
 		}
 		m.menu = menu
 	}
 	return nil
 }
 
+// chooseMenu applies a choice and hands the keyboard back to the text.
 func (m *Model) chooseMenu(i int) tea.Cmd {
 	menu := m.menu
-	m.menu = nil
+	m.leaveControls()
 	if menu == nil || i < 0 || i >= len(menu.items) {
 		return nil
 	}
@@ -258,80 +383,64 @@ func (m *Model) chooseMenu(i int) tea.Cmd {
 	return nil
 }
 
+// handleControlKey drives the controls row while it has the keyboard: arrows
+// or h/l along it, enter, space or ↓/j to open one, esc or ↑/k back.
+func (m *Model) handleControlKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	last := len(m.controls()) - 1
+	switch msg.String() {
+	case "left", "h":
+		m.ctlFocus = maxInt(0, m.ctlFocus-1)
+		return m, nil
+	case "right", "l":
+		m.ctlFocus = minInt(last, m.ctlFocus+1)
+		return m, nil
+	case "enter", " ", "down", "j":
+		return m, m.openControlMenu(m.controls()[m.ctlFocus].kind)
+	case "esc", "up", "k":
+		m.leaveControls()
+		return m, nil
+	}
+	// Any other key belongs to the composer, as it does from the attachment
+	// chips, so typing never feels trapped in the row.
+	m.leaveControls()
+	return m.handleChatKey(msg)
+}
+
+// handleMenuKey drives the open control's choices.
 func (m *Model) handleMenuKey(msg tea.KeyMsg) tea.Cmd {
-	switch msg.Type {
-	case tea.KeyEsc:
-		m.menu = nil
-	case tea.KeyUp, tea.KeyShiftTab:
-		m.menu.cursor = (m.menu.cursor + len(m.menu.items) - 1) % len(m.menu.items)
-	case tea.KeyDown, tea.KeyTab:
-		m.menu.cursor = (m.menu.cursor + 1) % len(m.menu.items)
-	case tea.KeyEnter, tea.KeySpace:
+	switch msg.String() {
+	case "left", "h", "shift+tab":
+		m.menu.cursor = maxInt(0, m.menu.cursor-1)
+	case "right", "l", "tab":
+		m.menu.cursor = minInt(len(m.menu.items)-1, m.menu.cursor+1)
+	case "enter", " ":
 		return m.chooseMenu(m.menu.cursor)
+	case "esc", "q", "up", "k":
+		m.menu = nil // back to the row, on the same control
 	}
 	return nil
 }
 
-// menuPanel renders the open menu: the choices, the current one ticked.
-func (m *Model) menuPanel() string {
-	current := m.effort()
-	if m.menu.kind == ctlSearch {
-		current = "off"
-		if m.searchAllowed() {
-			current = "on"
-		}
-	}
-	width := 0
-	for _, l := range m.menu.labels {
-		width = maxInt(width, lipgloss.Width(l))
-	}
-	var lines []string
-	for i, label := range m.menu.labels {
-		mark := "  "
-		if m.menu.items[i] == current {
-			mark = "✓ "
-		}
-		line := " " + mark + label + strings.Repeat(" ", width-lipgloss.Width(label)) + " "
-		if i == m.menu.cursor {
-			lines = append(lines, stylePickerSelected.Render(line))
-		} else {
-			lines = append(lines, stylePickerDesc.Render(line))
-		}
-	}
-	return panel(strings.Join(lines, "\n"), width+8)
-}
-
-// menuOverlay hangs the open menu just above its chip.
-func (m *Model) menuOverlay(frame string) string {
-	if m.menu == nil || m.chipRow < 0 {
-		return frame
-	}
-	popup := m.menuPanel()
-	y := m.chipRow - lipgloss.Height(popup)
-	x := minInt(m.menu.x, maxInt(0, m.width-lipgloss.Width(popup)))
-	m.menuX, m.menuY = x, y
-	return overlay(frame, popup, x, maxInt(0, y))
-}
-
-// clickControls handles a click on the chips or an open menu, reporting
-// whether the click was theirs.
+// clickControls handles a click on the controls row, reporting whether the
+// click was theirs. Any click elsewhere puts the keyboard back in the text.
 func (m *Model) clickControls(x, y int) (tea.Cmd, bool) {
-	if m.menu != nil {
-		// The panel's border is one row and two columns; items start inside.
-		item := y - m.menuY - 1
-		if item >= 0 && item < len(m.menu.items) && x > m.menuX && x < m.menuX+lipgloss.Width(m.menuPanel())-1 {
-			return m.chooseMenu(item), true
+	if y == m.ctlRow {
+		for _, s := range m.ctlSpans {
+			if x < s.x0 || x >= s.x1 {
+				continue
+			}
+			if s.choice >= 0 && m.menu != nil {
+				return m.chooseMenu(s.choice), true
+			}
+			if m.menu != nil && m.menu.kind == s.kind {
+				return nil, true
+			}
+			m.menu = nil
+			return m.openControlMenu(s.kind), true
 		}
-		m.menu = nil
-		return nil, true
 	}
-	if y != m.chipRow {
-		return nil, false
-	}
-	for _, s := range m.chipSpans {
-		if x >= s.x0 && x < s.x1 {
-			return m.openControlMenu(s.kind, s.x0), true
-		}
+	if m.ctlFocus >= 0 {
+		m.leaveControls()
 	}
 	return nil, false
 }

@@ -53,13 +53,15 @@ type Model struct {
 	// happens as the status bar is going away, so it is kept for Err.
 	exitSaveErr error
 	client      *client.Client
-	// The composer's controls (see controls.go): the open dropdown, where the
-	// chips were last drawn, and what the server said it can do.
+	// The composer's controls (see controls.go): which one has the keyboard
+	// (-1 while typing), the open one's choices, the row as last drawn and
+	// where it sits on screen, and what the server said it can do.
+	ctlFocus       int
 	menu           *controlMenu
-	drawnChips     []chip
-	chipRow        int
-	chipSpans      []chipSpan
-	menuX, menuY   int
+	drawnRow       string
+	drawnSpans     []ctlSpan
+	ctlRow         int
+	ctlSpans       []ctlSpan
 	searchKnown    bool
 	searchOnServer bool
 	// Choices for a chat with no profile to remember them on (the demo).
@@ -237,7 +239,8 @@ func New(connect Connector, store *session.Store, profiles *config.Profiles, pro
 		viewMsg:     -1,
 		editFrom:    -1,
 		copiedBlock: -1,
-		chipRow:     -1,
+		ctlFocus:    -1,
+		ctlRow:      -1,
 	}
 }
 
@@ -525,8 +528,7 @@ func modelRef(name string) string {
 // paints any active highlight on top.
 func (m *Model) View() string {
 	frame := m.viewFrame()
-	m.locateChips(frame)
-	frame = m.menuOverlay(frame)
+	m.locateControls(frame)
 	m.lastFrame = frame
 	return m.applySelection(frame)
 }
