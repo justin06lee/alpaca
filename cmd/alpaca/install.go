@@ -94,7 +94,7 @@ func runInstall(args []string) error {
 			}
 			continue
 		}
-		m, err := installOne(ctx, store, ref, *name)
+		m, already, err := installOne(ctx, store, ref, *name)
 		if err != nil {
 			if ctx.Err() != nil {
 				return errors.New("install interrupted — run it again to resume")
@@ -104,7 +104,9 @@ func runInstall(args []string) error {
 			continue
 		}
 		installedModel = true
-		reportInstalled(m)
+		if !already {
+			reportInstalled(m)
+		}
 	}
 	if installedModel && !*noEngine {
 		if err := ensureEngine(ctx); err != nil {
@@ -125,15 +127,16 @@ func usageMistake(fs *flag.FlagSet, msg string) error {
 	return fmt.Errorf("%w: %s", errUsage, msg)
 }
 
-func installOne(ctx context.Context, store *models.Store, ref, name string) (*models.Model, error) {
+func installOne(ctx context.Context, store *models.Store, ref, name string) (*models.Model, bool, error) {
 	fmt.Printf("installing %s\n", ref)
 	p := newProgressPrinter(os.Stdout)
-	return store.Install(ctx, ref, models.InstallOptions{
+	m, err := store.Install(ctx, ref, models.InstallOptions{
 		Name:       name,
 		Progress:   p.report,
 		UserAgent:  "alpaca/" + buildVersion(),
 		AllowFiles: true,
 	})
+	return m, p.upToDate, err
 }
 
 func reportInstalled(m *models.Model) {
@@ -226,7 +229,9 @@ func importOllama(ctx context.Context, store *models.Store, noEngine bool) error
 			continue
 		}
 		imported++
-		reportInstalled(m)
+		if !p.upToDate {
+			reportInstalled(m)
+		}
 	}
 	if imported > 0 && !noEngine {
 		return ensureEngine(ctx)
@@ -330,7 +335,10 @@ A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
 // and for a download one every couple of seconds with the rate and the time
 // left, so a log or a pipe shows the install moving.
 type progressPrinter struct {
-	w          io.Writer
+	w io.Writer
+	// upToDate records that the install found nothing to do.
+	upToDate   bool
+	lastBytes  int64
 	lastStatus string
 	lastFile   string
 	lastLine   time.Time
@@ -352,13 +360,16 @@ func (p *progressPrinter) report(ev models.Progress) {
 	switch ev.Status {
 	case "downloading", "copying":
 		done := ev.Total > 0 && ev.Completed >= ev.Total
-		if !changed && !done && now.Sub(p.lastLine) < progressEvery {
+		if !changed && (ev.Completed == p.lastBytes || (!done && now.Sub(p.lastLine) < progressEvery)) {
 			return
 		}
-		p.lastLine = now
+		p.lastLine, p.lastBytes = now, ev.Completed
 		fmt.Fprintf(p.w, "  %s %s  %s\n", ev.Status, ev.File, transferLine(ev, now.Sub(p.started), ev.Completed-p.startBytes))
 	case "installed", "success":
 		// The caller prints its own summary.
+	case "up to date":
+		p.upToDate = true
+		fmt.Fprintf(p.w, "  already installed, nothing to do\n")
 	default:
 		if !changed {
 			return

@@ -21,7 +21,7 @@ import (
 type Progress struct {
 	// Status is a short phrase: "resolving", "downloading", "linking",
 	// "verifying", "installed", "up to date".
-	Status string `json:"status"`
+	Status string `json:"status,omitempty"`
 	// File is the file being worked on, when there is one.
 	File string `json:"file,omitempty"`
 	// Completed and Total are bytes; Total is 0 when unknown.
