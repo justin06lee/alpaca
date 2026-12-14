@@ -14,7 +14,8 @@ import (
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/discovery"
-	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/engine"
+	"github.com/justin06lee/alpaca/internal/models"
 )
 
 // runAsk answers a single prompt and prints it to stdout.
@@ -30,14 +31,14 @@ alpaca ask — one-shot question, answer printed to stdout
   alpaca ask "why is the sky blue?"
   cat error.log | alpaca ask "what went wrong here?"
 
-  --local          talk to the ollama daemon on this machine
-  --ollama URL     daemon address for --local (default http://127.0.0.1:11434)
+  --local          use the models on this machine
+  --ollama URL     use an Ollama daemon's models instead of alpaca's engine
   --profile NAME   which linked server to use
   --model NAME     model to use (default: the server's first, or the local one)
   --system TEXT    system prompt
   --temperature N  sampling temperature
 
-With nothing linked, ask uses the local daemon on its own.
+With nothing linked, ask uses the models on this machine.
 
 `, "\n"))
 	}
@@ -80,7 +81,7 @@ With nothing linked, ask uses the local daemon on its own.
 		}
 		if len(models) == 0 {
 			if target.local {
-				return errors.New("ollama has no models installed — run `ollama pull llama3.2`")
+				return errors.New(noLocalModels(*ollamaURL != ""))
 			}
 			return errors.New("the server has no models installed")
 		}
@@ -160,11 +161,11 @@ func runModels(args []string) error {
 		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca models — list models the target can run
 
-  --local          list models installed in the local ollama daemon
-  --ollama URL     daemon address for --local (default http://127.0.0.1:11434)
+  --local          list the models installed on this machine
+  --ollama URL     list an Ollama daemon's models instead
   --profile NAME   which linked server to use
 
-With nothing linked, models uses the local daemon on its own.
+With nothing linked, models lists this machine's.
 
 `, "\n"))
 	}
@@ -180,6 +181,16 @@ With nothing linked, models uses the local daemon on its own.
 		return err
 	}
 
+	t, err := resolveTarget(*profileName, wantLocal)
+	if err != nil {
+		return err
+	}
+	if t.local && *ollamaURL == "" {
+		// The store is files on disk: listing it needs no engine running,
+		// or even installed.
+		return listStore(os.Stdout)
+	}
+
 	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, "", buildVersion(), client.Options{})
 	if err != nil {
 		return err
@@ -189,25 +200,69 @@ With nothing linked, models uses the local daemon on its own.
 	ctx, cancel := contextWithTimeout(20 * time.Second)
 	defer cancel()
 
-	models, err := c.Models(ctx)
+	list, err := c.Models(ctx)
 	if err != nil {
 		return err
 	}
-	if len(models) == 0 {
+	if len(list) == 0 {
 		if target.local {
-			fmt.Println("no models installed — run `ollama pull llama3.2`")
+			fmt.Println(noLocalModels(true))
 		} else {
-			fmt.Println("no models installed — run `ollama pull llama3.2` on the server")
+			fmt.Println("no models installed — run `alpaca install --profile " + target.profile.Name + " llama3.2` from here")
 		}
 		return nil
 	}
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "MODEL\tPARAMS\tQUANT\tSIZE")
-	for _, m := range models {
+	for _, m := range list {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.ID, dash(m.ParameterSize), dash(m.Quantization), client.HumanBytes(m.Size))
 	}
 	return w.Flush()
+}
+
+// noLocalModels says how to get a first model.
+func noLocalModels(viaOllama bool) string {
+	if viaOllama {
+		return "ollama has no models installed — run `ollama pull llama3.2`"
+	}
+	return "no models installed — run `alpaca install llama3.2`, or `alpaca install --from-ollama` to use the ones Ollama already has"
+}
+
+// listStore prints the models installed on this machine.
+func listStore(out io.Writer) error {
+	store, err := models.OpenDefault()
+	if err != nil {
+		return err
+	}
+	list, err := store.List()
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(out, noLocalModels(false))
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "MODEL\tPARAMS\tQUANT\tSIZE\tKIND\tFROM")
+	for _, m := range list {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", m.Name, dash(m.ParameterSize), dash(m.Quantization),
+			client.HumanBytes(m.Size), m.Kind, sourceLabel(m))
+	}
+	return w.Flush()
+}
+
+// sourceLabel is where an installed model came from, in a word or two.
+func sourceLabel(m *models.Model) string {
+	kind, _, _ := strings.Cut(m.Source, ":")
+	label := map[string]string{"ollama": "ollama", "hf": "hugging face", "file": "file"}[kind]
+	if label == "" {
+		label = "url"
+	}
+	if m.Linked {
+		label += " (linked)"
+	}
+	return label
 }
 
 func runStatus(args []string) error {
@@ -216,7 +271,7 @@ func runStatus(args []string) error {
 		return err
 	}
 
-	printLocalOllama()
+	printThisMachine(os.Stdout)
 
 	profiles, err := config.LoadProfiles()
 	if err != nil {
@@ -253,7 +308,7 @@ func reportServers(w io.Writer, profiles *config.Profiles, budget time.Duration,
 	for _, name := range profiles.Names() {
 		profile := profiles.Entries[name]
 		if profile.Local {
-			// The local daemon is reported separately. Dialling this profile
+			// This machine is reported separately. Dialling this profile
 			// as if it were a linked server would look for a route it has
 			// never had.
 			continue
@@ -329,25 +384,55 @@ func (s serverStatus) write(w io.Writer, isDefault bool) {
 
 	fmt.Fprintf(w, "    %s\n", s.client.Route().Describe())
 	if s.info != nil {
-		fmt.Fprintf(w, "    ollama %s · %d models · alpaca %s\n",
-			dash(s.info.Ollama.Version), s.info.Models, dash(s.info.Version))
+		fmt.Fprintf(w, "    %s %s · %d models · alpaca %s\n",
+			s.info.BackendName(), dash(s.info.BackendVersion()), s.info.Models, dash(s.info.Version))
 	}
 	fmt.Fprintln(w)
 }
 
-// printLocalOllama reports the daemon on the default port. A custom address
-// is a per-command --ollama flag, not something status can see.
-func printLocalOllama() {
-	ctx, cancel := contextWithTimeout(3 * time.Second)
-	defer cancel()
+// printThisMachine reports the engine and the models installed here, and
+// any Ollama models that could be brought over without a download.
+func printThisMachine(w io.Writer) {
+	fmt.Fprintln(w, "this machine")
+	if binary, source, err := engine.Locate(); err != nil {
+		fmt.Fprintln(w, "    engine  not installed — run `alpaca install engine`")
+	} else {
+		version, verr := engine.BinaryVersion(binary)
+		if verr != nil {
+			version = "does not run: " + verr.Error()
+		}
+		where := binary
+		if source != "installed" {
+			where += " (from " + source + ")"
+		}
+		fmt.Fprintf(w, "    engine  llama.cpp %s · %s\n", version, where)
+	}
 
-	fmt.Println("local ollama")
-	version, models, err := client.ProbeOllama(ctx, "")
+	store, err := models.OpenDefault()
 	if err != nil {
-		fmt.Printf("    not running at %s\n\n", ollama.DefaultHost)
+		fmt.Fprintf(w, "    models  %v\n\n", err)
 		return
 	}
-	fmt.Printf("    %s · ollama %s · %d models\n\n", ollama.DefaultHost, dash(version), len(models))
+	list, _ := store.List()
+	installed := map[string]bool{}
+	for _, m := range list {
+		installed[m.Name] = true
+	}
+	fmt.Fprintf(w, "    models  %d installed in %s\n", len(list), store.Dir())
+
+	dir := models.OllamaDir()
+	if found, err := models.ListOllama(dir); err == nil {
+		waiting := 0
+		for _, om := range found {
+			if om.Supported && !installed[om.Name] {
+				waiting++
+			}
+		}
+		if waiting > 0 {
+			fmt.Fprintf(w, "    ollama  %d more in %s — `alpaca install --from-ollama` links them, no download\n", waiting, dir)
+		}
+	}
+	fmt.Fprintln(w)
 }
 
 func runProfiles(args []string) error {

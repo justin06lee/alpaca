@@ -1,0 +1,391 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/alpaca/internal/engine"
+	"github.com/justin06lee/alpaca/internal/models"
+)
+
+func installUsage(w io.Writer) {
+	fmt.Fprint(w, strings.TrimLeft(`
+alpaca install — get a model, or the engine that runs them
+
+  alpaca install engine                      llama.cpp, which runs the models
+  alpaca install llama3.2                    from Ollama's library, or linked
+                                             straight from ~/.ollama if it is there
+  alpaca install nanbeige/Nanbeige4.3-3B:bf16
+  alpaca install hf:bartowski/Qwen3-8B-GGUF  from Hugging Face (picks Q4_K_M)
+  alpaca install hf:owner/repo:Q8_0          a specific quantization
+  alpaca install https://host/model.gguf     any GGUF file on the web
+  alpaca install ./model.gguf                a GGUF file on this machine
+  alpaca install --from-ollama               every model Ollama has on this machine
+
+  --name NAME      install under this name instead
+  --profile NAME   install on that linked server instead of this machine
+  --from-ollama    link every model in Ollama's store (OLLAMA_MODELS or
+                   ~/.ollama/models); nothing is downloaded or copied
+  --no-engine      do not fetch the engine along with a first model
+
+Models already on this machine are hard-linked, so they take no extra space
+and keep working if Ollama is uninstalled. Downloads resume where they
+stopped and are checked against the source's SHA-256. Set HF_TOKEN for
+gated Hugging Face repositories; it is sent to Hugging Face only.
+
+`, "\n"))
+}
+
+func runInstall(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.Usage = func() { installUsage(fs.Output()) }
+	name := fs.String("name", "", "")
+	profileName := fs.String("profile", "", "")
+	fromOllama := fs.Bool("from-ollama", false, "")
+	noEngine := fs.Bool("no-engine", false, "")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	refs := fs.Args()
+	if *fromOllama {
+		if len(refs) > 0 || *name != "" {
+			return usageMistake(fs, "--from-ollama installs everything Ollama has; it takes no model names")
+		}
+	} else if len(refs) == 0 {
+		return usageMistake(fs, "name a model to install, or `engine`")
+	}
+	if *name != "" && len(refs) > 1 {
+		return usageMistake(fs, "--name only works with a single model")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *profileName != "" {
+		if *fromOllama || *name != "" {
+			return usageMistake(fs, "--from-ollama and --name only work on this machine")
+		}
+		return installRemote(ctx, *profileName, refs)
+	}
+
+	store, err := models.OpenDefault()
+	if err != nil {
+		return err
+	}
+	if *fromOllama {
+		return importOllama(ctx, store, *noEngine)
+	}
+
+	var failed []string
+	installedModel := false
+	for _, ref := range refs {
+		if strings.EqualFold(ref, "engine") || strings.EqualFold(ref, "llama.cpp") {
+			if err := installEngine(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		m, err := installOne(ctx, store, ref, *name)
+		if err != nil {
+			if ctx.Err() != nil {
+				return errors.New("install interrupted — run it again to resume")
+			}
+			fmt.Fprintf(os.Stderr, "alpaca: %s: %v\n", ref, err)
+			failed = append(failed, ref)
+			continue
+		}
+		installedModel = true
+		reportInstalled(m)
+	}
+	if installedModel && !*noEngine {
+		if err := ensureEngine(ctx); err != nil {
+			return err
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("could not install %s", strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func usageMistake(fs *flag.FlagSet, msg string) error {
+	fmt.Fprintln(os.Stderr, msg)
+	fmt.Fprintln(os.Stderr)
+	fs.SetOutput(os.Stderr)
+	fs.Usage()
+	return fmt.Errorf("%w: %s", errUsage, msg)
+}
+
+func installOne(ctx context.Context, store *models.Store, ref, name string) (*models.Model, error) {
+	fmt.Printf("installing %s\n", ref)
+	p := newProgressPrinter(os.Stdout)
+	return store.Install(ctx, ref, models.InstallOptions{
+		Name:       name,
+		Progress:   p.report,
+		UserAgent:  "alpaca/" + buildVersion(),
+		AllowFiles: true,
+	})
+}
+
+func reportInstalled(m *models.Model) {
+	detail := []string{}
+	if m.ParameterSize != "" {
+		detail = append(detail, m.ParameterSize)
+	}
+	if m.Quantization != "" {
+		detail = append(detail, m.Quantization)
+	}
+	detail = append(detail, client.HumanBytes(m.Size))
+	if m.Kind == models.KindEmbedding {
+		detail = append(detail, "embedding")
+	}
+	line := fmt.Sprintf("installed %s · %s", m.Name, strings.Join(detail, " · "))
+	if m.Linked {
+		line += " · linked, no extra disk used"
+	}
+	fmt.Println(line)
+}
+
+// ensureEngine fetches the engine after a first model, so one command gets
+// someone from nothing to chatting. It was a download they asked for; the
+// engine is what makes it usable.
+func ensureEngine(ctx context.Context) error {
+	if _, _, err := engine.Locate(); err == nil {
+		return nil
+	}
+	fmt.Printf("the engine is not installed yet — fetching llama.cpp %s (%s) to run it\n", engine.Release, engine.Build)
+	return installEngine(ctx)
+}
+
+func installEngine(ctx context.Context) error {
+	if engine.Installed() {
+		binary, _, _ := engine.Locate()
+		fmt.Printf("llama.cpp %s is already installed (%s)\n", engine.Build, binary)
+		return nil
+	}
+	fmt.Printf("installing llama.cpp %s (%s)\n", engine.Release, engine.Build)
+	p := newProgressPrinter(os.Stdout)
+	binary, err := engine.Install(ctx, "alpaca/"+buildVersion(), p.report)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errors.New("install interrupted — run it again to resume")
+		}
+		return fmt.Errorf("install the engine: %w", err)
+	}
+	version, err := engine.BinaryVersion(binary)
+	if err != nil {
+		return fmt.Errorf("the engine installed but does not run: %w", err)
+	}
+	fmt.Printf("installed llama.cpp %s · %s\n", version, binary)
+	if custom := os.Getenv("ALPACA_ENGINE"); custom != "" {
+		fmt.Printf("note: ALPACA_ENGINE=%s is set, and takes precedence over this install\n", custom)
+	}
+	return nil
+}
+
+// importOllama links every model in Ollama's store.
+func importOllama(ctx context.Context, store *models.Store, noEngine bool) error {
+	dir := models.OllamaDir()
+	found, err := models.ListOllama(dir)
+	if err != nil {
+		return err
+	}
+	if len(found) == 0 {
+		fmt.Printf("no Ollama models found in %s\n", dir)
+		return nil
+	}
+	fmt.Printf("found %d model(s) in %s\n", len(found), dir)
+	imported := 0
+	for i, om := range found {
+		if !om.Supported {
+			fmt.Printf("[%d/%d] skipping %s: %s\n", i+1, len(found), om.Name, om.Reason)
+			continue
+		}
+		fmt.Printf("[%d/%d] %s\n", i+1, len(found), om.Name)
+		p := newProgressPrinter(os.Stdout)
+		m, err := store.Install(ctx, om.Name, models.InstallOptions{
+			Progress:  p.report,
+			UserAgent: "alpaca/" + buildVersion(),
+			Offline:   true,
+			OllamaDir: dir,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Printf("      could not import %s: %v\n", om.Name, err)
+			continue
+		}
+		imported++
+		reportInstalled(m)
+	}
+	if imported > 0 && !noEngine {
+		return ensureEngine(ctx)
+	}
+	return nil
+}
+
+// installRemote has a linked server install the models itself.
+func installRemote(ctx context.Context, profileName string, refs []string) error {
+	t, err := resolveTarget(profileName, false)
+	if err != nil {
+		return err
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	c, stop, err := t.dial(dialCtx, "", "", buildVersion(), client.Options{})
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer stop()
+	for _, ref := range refs {
+		fmt.Printf("installing %s on %s\n", ref, profileName)
+		p := newProgressPrinter(os.Stdout)
+		m, err := c.Pull(ctx, ref, func(pp client.PullProgress) {
+			p.report(models.Progress{Status: pp.Status, File: pp.File, Completed: pp.Completed, Total: pp.Total})
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", ref, err)
+		}
+		line := fmt.Sprintf("installed %s on %s · %s", m.Name, profileName, client.HumanBytes(m.Size))
+		if m.Linked {
+			line += " · linked, no extra disk used"
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func runRemove(args []string) error {
+	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), strings.TrimLeft(`
+alpaca remove — uninstall models
+
+  alpaca remove llama3.2 hf.co/bartowski/Qwen3-8B-GGUF:Q4_K_M
+
+  --profile NAME   remove from that linked server instead of this machine
+
+A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
+
+`, "\n"))
+	}
+	profileName := fs.String("profile", "", "")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return usageMistake(fs, "name a model to remove")
+	}
+
+	if *profileName != "" {
+		t, err := resolveTarget(*profileName, false)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := contextWithTimeout(30 * time.Second)
+		defer cancel()
+		c, stop, err := t.dial(ctx, "", "", buildVersion(), client.Options{})
+		if err != nil {
+			return err
+		}
+		defer stop()
+		for _, name := range fs.Args() {
+			if err := c.RemoveModel(ctx, name); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			fmt.Printf("removed %s from %s\n", name, *profileName)
+		}
+		return nil
+	}
+
+	store, err := models.OpenDefault()
+	if err != nil {
+		return err
+	}
+	for _, name := range fs.Args() {
+		m, err := store.Remove(name)
+		if err != nil {
+			return err
+		}
+		if m.Linked {
+			fmt.Printf("removed %s (the original file it was linked from is untouched)\n", m.Name)
+		} else {
+			fmt.Printf("removed %s, freeing %s\n", m.Name, client.HumanBytes(m.Size))
+		}
+	}
+	return nil
+}
+
+// progressPrinter turns install progress into plain lines: one per phase,
+// and for a download one every couple of seconds with the rate and the time
+// left, so a log or a pipe shows the install moving.
+type progressPrinter struct {
+	w          io.Writer
+	lastStatus string
+	lastFile   string
+	lastLine   time.Time
+	started    time.Time
+	startBytes int64
+}
+
+func newProgressPrinter(w io.Writer) *progressPrinter { return &progressPrinter{w: w} }
+
+const progressEvery = 2 * time.Second
+
+func (p *progressPrinter) report(ev models.Progress) {
+	now := time.Now()
+	changed := ev.Status != p.lastStatus || ev.File != p.lastFile
+	if changed {
+		p.lastStatus, p.lastFile = ev.Status, ev.File
+		p.started, p.startBytes = now, ev.Completed
+	}
+	switch ev.Status {
+	case "downloading", "copying":
+		done := ev.Total > 0 && ev.Completed >= ev.Total
+		if !changed && !done && now.Sub(p.lastLine) < progressEvery {
+			return
+		}
+		p.lastLine = now
+		fmt.Fprintf(p.w, "  %s %s  %s\n", ev.Status, ev.File, transferLine(ev, now.Sub(p.started), ev.Completed-p.startBytes))
+	case "installed", "success":
+		// The caller prints its own summary.
+	default:
+		if !changed {
+			return
+		}
+		p.lastLine = now
+		if ev.File != "" {
+			fmt.Fprintf(p.w, "  %s %s\n", ev.Status, ev.File)
+		} else {
+			fmt.Fprintf(p.w, "  %s\n", ev.Status)
+		}
+	}
+}
+
+// transferLine is "1.2 GB / 8.3 GB  14%  42.0 MB/s  2m50s left".
+func transferLine(ev models.Progress, elapsed time.Duration, moved int64) string {
+	parts := []string{client.HumanBytes(ev.Completed)}
+	if ev.Total > 0 {
+		parts[0] += " / " + client.HumanBytes(ev.Total)
+		parts = append(parts, fmt.Sprintf("%d%%", ev.Completed*100/ev.Total))
+	}
+	if elapsed > time.Second && moved > 0 {
+		rate := float64(moved) / elapsed.Seconds()
+		parts = append(parts, client.HumanBytes(int64(rate))+"/s")
+		if ev.Total > ev.Completed && rate > 0 {
+			left := time.Duration(float64(ev.Total-ev.Completed)/rate) * time.Second
+			parts = append(parts, left.Round(time.Second).String()+" left")
+		}
+	}
+	return strings.Join(parts, "  ")
+}

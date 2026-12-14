@@ -78,7 +78,7 @@ func fakeServer(args []string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		if time.Now().Before(readyAt) {
-			http.Error(w, `{"error":{"code":503,"message":"Loading model"}}`, 503)
+			http.Error(w, `{"error":{"code":503,"message":"Loading model"}}`, http.StatusServiceUnavailable)
 			return
 		}
 		w.Write([]byte(`{"status":"ok"}`))
@@ -86,7 +86,7 @@ func fakeServer(args []string) {
 	authed := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if key == "" || r.Header.Get("Authorization") != "Bearer "+key {
-				http.Error(w, `{"error":{"code":401,"message":"Invalid API Key"}}`, 401)
+				http.Error(w, `{"error":{"code":401,"message":"Invalid API Key"}}`, http.StatusUnauthorized)
 				return
 			}
 			h(w, r)
@@ -101,7 +101,7 @@ func fakeServer(args []string) {
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		if embeddings {
-			http.Error(w, `{"error":{"code":501,"message":"This server does not support completions."}}`, 501)
+			http.Error(w, `{"error":{"code":501,"message":"This server does not support completions."}}`, http.StatusNotImplemented)
 			return
 		}
 		if req.Model != alias {

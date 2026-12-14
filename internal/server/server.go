@@ -1,5 +1,6 @@
-// Package server is the gateway that turns a local Ollama daemon into a
-// networked, authenticated, OpenAI-compatible API.
+// Package server is the gateway that turns the models on this machine — run
+// by alpaca's own engine, or by an Ollama daemon — into a networked,
+// authenticated, OpenAI-compatible API.
 //
 // The OpenAI shape is deliberate: it means the self-hosted model is reachable
 // not just from alpaca's own TUI but from anything already speaking that
@@ -15,13 +16,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/search"
 )
 
 // Options configures a gateway.
 type Options struct {
-	Ollama *ollama.Client
+	// Backend runs the models.
+	Backend Backend
 	// APIKey is the bearer token clients must present.
 	APIKey string
 	// ID and Name identify this server to clients during discovery.
@@ -50,19 +51,18 @@ type Server struct {
 	log  *slog.Logger
 
 	// toolCapable caches, per model, whether it advertises the "tools"
-	// capability. A model's template does not change under a running daemon,
-	// so one lookup per model is enough and keeps the chat path from paying an
-	// /api/show round-trip on every request.
+	// capability. A model's template only changes when it is reinstalled,
+	// which clears the cache, so one lookup per model is enough and keeps the
+	// chat path from paying for it on every request.
 	capMu       sync.RWMutex
 	toolCapable map[string]bool
 }
 
-// New builds a gateway. A nil Ollama client is a programming error and fails
-// here, loudly, rather than as a panic on the first request that dereferences
-// it.
+// New builds a gateway. A nil backend is a programming error and fails here,
+// loudly, rather than as a panic on the first request that dereferences it.
 func New(opts Options) *Server {
-	if opts.Ollama == nil {
-		panic("server.New: Options.Ollama is required")
+	if opts.Backend == nil {
+		panic("server.New: Options.Backend is required")
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -73,7 +73,7 @@ func New(opts Options) *Server {
 // modelSupportsTools reports whether the model advertises the "tools"
 // capability. The result is cached per model. On a lookup failure it returns
 // false: the safe default is to send no tools, since attaching them to a model
-// that cannot use them makes Ollama reject the whole request.
+// that cannot use them makes the backend reject the whole request.
 func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 	s.capMu.RLock()
 	cached, ok := s.toolCapable[model]
@@ -82,7 +82,7 @@ func (s *Server) modelSupportsTools(ctx context.Context, model string) bool {
 		return cached
 	}
 
-	caps, err := s.opts.Ollama.Capabilities(ctx, model)
+	caps, err := s.opts.Backend.Capabilities(ctx, model)
 	if err != nil {
 		// Do not cache a failure — the daemon may be momentarily unreachable,
 		// and the next request should try again rather than be stuck at false.
@@ -134,6 +134,9 @@ func (s *Server) Handler() http.Handler {
 	// Native endpoint, so a client can run a search directly instead of hoping
 	// the model decides to call the tool.
 	mux.Handle("POST /api/search", s.authed(s.handleSearch))
+	// Model management, for a backend that keeps its own models.
+	mux.Handle("POST /api/pull", s.authed(s.handlePull))
+	mux.Handle("POST /api/remove", s.authed(s.handleRemove))
 
 	return s.recoverPanics(s.logRequests(withCORS(mux)))
 }
@@ -164,22 +167,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	ollamaInfo := map[string]any{"url": s.opts.Ollama.BaseURL()}
-	if version, err := s.opts.Ollama.Version(r.Context()); err == nil {
-		ollamaInfo["version"] = version
-	} else {
-		// Report the daemon being down rather than failing the whole request:
-		// a client asking for info while ollama restarts still wants the rest.
-		ollamaInfo["error"] = err.Error()
+	backend := map[string]any{
+		"name":     s.opts.Backend.Name(),
+		"location": s.opts.Backend.Location(),
 	}
+	if version, err := s.opts.Backend.Version(r.Context()); err == nil {
+		backend["version"] = version
+	} else {
+		// Report the backend being down rather than failing the whole
+		// request: a client asking for info while it restarts still wants
+		// the rest.
+		backend["error"] = err.Error()
+	}
+	_, installs := s.opts.Backend.(Installer)
+	backend["installs"] = installs
 
 	info := map[string]any{
 		"id":      s.opts.ID,
 		"name":    s.opts.Name,
 		"version": s.opts.Version,
-		"ollama":  ollamaInfo,
+		"backend": backend,
 	}
-	if models, err := s.opts.Ollama.Models(r.Context()); err == nil {
+	if s.opts.Backend.Name() == "ollama" {
+		// What clients from before the engine read.
+		ollamaInfo := map[string]any{"url": s.opts.Backend.Location()}
+		if v, ok := backend["version"]; ok {
+			ollamaInfo["version"] = v
+		}
+		if e, ok := backend["error"]; ok {
+			ollamaInfo["error"] = e
+		}
+		info["ollama"] = ollamaInfo
+	}
+	if models, err := s.opts.Backend.Models(r.Context()); err == nil {
 		info["models"] = len(models)
 	}
 	if s.searchEnabled() {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/config"
+	"github.com/justin06lee/alpaca/internal/ollama"
 )
 
 func stubOllama(t *testing.T, models []string) *httptest.Server {
@@ -47,6 +48,16 @@ func stubOllama(t *testing.T, models []string) *httptest.Server {
 	return srv
 }
 
+// daemonAt is a backend for the stub daemon at url.
+func daemonAt(t *testing.T, url string) *ollama.Client {
+	t.Helper()
+	d, err := ollama.New(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func closedAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -63,10 +74,10 @@ func TestNewLocalStreamsAndPromotesTheDefault(t *testing.T) {
 	stored := &config.Profile{ID: "local", Name: "local", APIKey: "stored-key", Local: true}
 
 	c, stop, err := NewLocal(context.Background(), LocalOptions{
-		OllamaURL: srv.URL,
-		Model:     "qwen2.5:7b",
-		Version:   "test",
-		Profile:   stored,
+		Backend: daemonAt(t, srv.URL),
+		Model:   "qwen2.5:7b",
+		Version: "test",
+		Profile: stored,
 	})
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)
@@ -79,8 +90,8 @@ func TestNewLocalStreamsAndPromotesTheDefault(t *testing.T) {
 	if c.Route().Source != SourceLocal {
 		t.Errorf("source = %q, want %q", c.Route().Source, SourceLocal)
 	}
-	if got := c.Route().Describe(); got != "local ollama" {
-		t.Errorf("Describe() = %q, want %q", got, "local ollama")
+	if got := c.Route().Describe(); got != "this machine" {
+		t.Errorf("Describe() = %q, want %q", got, "this machine")
 	}
 
 	models, err := c.Models(context.Background())
@@ -117,23 +128,6 @@ func TestNewLocalReportsAnUnreachableDaemon(t *testing.T) {
 		t.Fatalf("ProbeOllama error = %v, want it to say how to start the daemon", err)
 	}
 
-	c, stop, err := NewLocal(ctx, LocalOptions{OllamaURL: addr})
-	if err == nil {
-		if stop != nil {
-			stop()
-		}
-		t.Fatal("NewLocal succeeded against a closed port")
-	}
-	if c != nil || stop != nil {
-		t.Fatal("failure left a client or a running gateway behind")
-	}
-	// NewLocal checks the daemon itself rather than through ProbeOllama, and
-	// must give the same guidance when it is the one to find it missing.
-	for _, want := range []string{"cannot reach ollama at " + addr, "ollama serve", "--ollama URL"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("NewLocal error is missing %q:\n%v", want, err)
-		}
-	}
 }
 
 // serve, chat, ask, and status all report a missing daemon through this one
@@ -165,8 +159,8 @@ func TestRememberRouteSkipsTheLocalGateway(t *testing.T) {
 	}
 
 	c, stop, err := NewLocal(context.Background(), LocalOptions{
-		OllamaURL: srv.URL,
-		Profile:   profiles.Entries["local"],
+		Backend: daemonAt(t, srv.URL),
+		Profile: profiles.Entries["local"],
 	})
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)
@@ -187,16 +181,43 @@ func TestRememberRouteSkipsTheLocalGateway(t *testing.T) {
 
 func TestNewLocalStopClosesTheGateway(t *testing.T) {
 	srv := stubOllama(t, []string{"llama3.2:latest"})
-	c, stop, err := NewLocal(context.Background(), LocalOptions{OllamaURL: srv.URL})
+	closed := 0
+	c, stop, err := NewLocal(context.Background(), LocalOptions{
+		Backend: daemonAt(t, srv.URL),
+		Close:   func() { closed++ },
+	})
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)
 	}
 	stop()
 	stop() // once is enough, and a second call must not panic
+	if closed != 1 {
+		t.Errorf("the backend was closed %d times, want once", closed)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if _, err := c.Models(ctx); err == nil {
 		t.Fatal("Models succeeded after the gateway was shut down")
+	}
+}
+
+func TestNewLocalClosesTheBackendOnFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	closed := 0
+	c, stop, err := NewLocal(ctx, LocalOptions{
+		Backend: daemonAt(t, closedAddr(t)),
+		Close:   func() { closed++ },
+	})
+	if err == nil {
+		stop()
+		t.Fatal("NewLocal succeeded with a cancelled context")
+	}
+	if c != nil || stop != nil {
+		t.Fatal("failure left a client or a running gateway behind")
+	}
+	if closed != 1 {
+		t.Errorf("the backend was closed %d times on failure, want once", closed)
 	}
 }

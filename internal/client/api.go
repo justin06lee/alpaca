@@ -93,11 +93,38 @@ type Info struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Models  int    `json:"models"`
-	Ollama  struct {
+	// Backend is what runs the server's models.
+	Backend struct {
+		Name     string `json:"name"`
+		Location string `json:"location"`
+		Version  string `json:"version"`
+		Error    string `json:"error"`
+		// Installs reports a server that installs models on request.
+		Installs bool `json:"installs"`
+	} `json:"backend"`
+	// Ollama is what servers from before the engine report instead.
+	Ollama struct {
 		Version string `json:"version"`
 		URL     string `json:"url"`
 		Error   string `json:"error"`
 	} `json:"ollama"`
+}
+
+// BackendName and BackendVersion describe what runs the models, whichever
+// way the server reported it.
+func (i *Info) BackendName() string {
+	if i.Backend.Name != "" {
+		return i.Backend.Name
+	}
+	return "ollama"
+}
+
+// BackendVersion is the backend's version, or "" when it is unknown.
+func (i *Info) BackendVersion() string {
+	if i.Backend.Name != "" {
+		return i.Backend.Version
+	}
+	return i.Ollama.Version
 }
 
 // Chat streams a completion, calling onChunk for each increment.
@@ -357,4 +384,75 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]SearchR
 		return nil, fmt.Errorf("decode search results: %w", err)
 	}
 	return out.Results, nil
+}
+
+// PullProgress is one update from a model install on the server.
+type PullProgress struct {
+	Status    string `json:"status"`
+	File      string `json:"file"`
+	Completed int64  `json:"completed"`
+	Total     int64  `json:"total"`
+}
+
+// PulledModel describes a model the server just installed.
+type PulledModel struct {
+	Name          string `json:"name"`
+	Size          int64  `json:"size"`
+	Kind          string `json:"kind"`
+	ParameterSize string `json:"parameter_size"`
+	Quantization  string `json:"quantization"`
+	Linked        bool   `json:"linked"`
+}
+
+// Pull asks the server to install a model, reporting progress as it goes.
+// The download happens on the server, not here.
+func (c *Client) Pull(ctx context.Context, ref string, onProgress func(PullProgress)) (*PulledModel, error) {
+	resp, err := c.post(ctx, "/api/pull", map[string]any{"model": ref})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	scan := bufio.NewScanner(resp.Body)
+	scan.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scan.Scan() {
+		line := bytes.TrimSpace(scan.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev struct {
+			PullProgress
+			Model *PulledModel `json:"model"`
+			Error string       `json:"error"`
+		}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, fmt.Errorf("unreadable install progress: %w", err)
+		}
+		if ev.Error != "" {
+			return nil, fmt.Errorf("%s", ev.Error)
+		}
+		if ev.Model != nil {
+			return ev.Model, nil
+		}
+		if onProgress != nil {
+			onProgress(ev.PullProgress)
+		}
+	}
+	if err := scan.Err(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("read install progress: %w", err)
+	}
+	return nil, fmt.Errorf("the server stopped reporting before the install finished")
+}
+
+// RemoveModel asks the server to uninstall a model.
+func (c *Client) RemoveModel(ctx context.Context, name string) error {
+	resp, err := c.post(ctx, "/api/remove", map[string]any{"model": name})
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
 }

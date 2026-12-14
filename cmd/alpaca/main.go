@@ -1,8 +1,8 @@
 // Command alpaca self-hosts an LLM behind a networked API and chats with it.
 //
-// One binary plays both parts. `alpaca chat` talks to an Ollama daemon on this
-// machine, and `alpaca serve` publishes that daemon so other machines can chat
-// with it too.
+// One binary plays every part. `alpaca install` fetches models, `alpaca chat`
+// runs them on this machine with llama.cpp, and `alpaca serve` publishes them
+// so other machines can chat with them too.
 package main
 
 import (
@@ -59,6 +59,10 @@ func main() {
 		err = runAsk(args)
 	case "models":
 		err = runModels(args)
+	case "install", "pull":
+		err = runInstall(args)
+	case "remove", "rm":
+		err = runRemove(args)
 	case "status":
 		err = runStatus(args)
 	case "profiles":
@@ -173,9 +177,11 @@ func usage(w io.Writer) {
 alpaca — self-host a model, use it everywhere
 
 ON THIS MACHINE
-  alpaca chat                  use the local ollama daemon when nothing is linked
-  alpaca chat --local          use it even if a remote server is linked
-  alpaca serve                 publish the daemon and print a connect string
+  alpaca install llama3.2      get a model (Ollama library, hf:owner/repo,
+                               a URL or a .gguf file) and the engine to run it
+  alpaca chat                  chat with the models here when nothing is linked
+  alpaca chat --local          use them even if a remote server is linked
+  alpaca serve                 publish them and print a connect string
 
 FROM ANYWHERE ELSE
   alpaca link <connect-string> save the server (paste what serve printed)
@@ -185,11 +191,15 @@ FROM ANYWHERE ELSE
 A bare "alpaca" is the same as "alpaca chat".
 
 OTHER
-  alpaca models                list models (local daemon, or the linked server)
-  alpaca status                show the local daemon and which servers are reachable
+  alpaca models                list models (this machine, or the linked server)
+  alpaca remove NAME           uninstall a model
+  alpaca status                show the engine, the models, and which servers are reachable
   alpaca profiles              manage saved servers
   alpaca discover              find alpaca servers on this network
   alpaca version
+
+Nothing leaves this machine unless you ask for it: an install downloads from
+the source you name, and web search runs only if a server enables it.
 
 Run any command with --help for its options.
 `, "\n"))

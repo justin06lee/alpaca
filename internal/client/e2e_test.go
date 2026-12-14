@@ -67,7 +67,7 @@ func newStack(t *testing.T, tokens ...string) *stack {
 	}
 
 	gateway := server.New(server.Options{
-		Ollama: ollamaClient, APIKey: apiKey, ID: serverID, Name: "e2e", Version: "test",
+		Backend: ollamaClient, APIKey: apiKey, ID: serverID, Name: "e2e", Version: "test",
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 
