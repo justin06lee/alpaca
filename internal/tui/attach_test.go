@@ -45,12 +45,14 @@ func TestComposerGrowsWithContentUpToTheCap(t *testing.T) {
 	}
 
 	m.input.SetValue("one\ntwo\nthree\nfour\nfive")
-	if got := rows(); got != 5+2 {
-		t.Errorf("five lines render as %d rows, want %d", got, 5+2)
+	// Text rows, plus the border, the blank row and the controls.
+	const chrome = composerRows - composerMinRows
+	if got := rows(); got != 5+chrome {
+		t.Errorf("five lines render as %d rows, want %d", got, 5+chrome)
 	}
 
 	m.input.SetValue(strings.Repeat("line\n", 40))
-	if got, want := rows(), m.composerMaxRows()+2; got != want {
+	if got, want := rows(), m.composerMaxRows()+chrome; got != want {
 		t.Errorf("forty lines render as %d rows, want the cap %d", got, want)
 	}
 }

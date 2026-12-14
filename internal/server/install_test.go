@@ -14,6 +14,7 @@ import (
 
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/search"
 )
 
 // fakeEngine is a backend that keeps its own models.
@@ -204,4 +205,45 @@ func TestFromLoopback(t *testing.T) {
 			t.Errorf("%s: %v, want %v", addr, got, want)
 		}
 	}
+}
+
+// effortEngine records what it was asked for.
+type effortEngine struct {
+	fakeEngine
+	got ollama.ChatRequest
+}
+
+func (e *effortEngine) Chat(ctx context.Context, req ollama.ChatRequest, on func(ollama.Chunk) error) error {
+	e.got = req
+	return on(ollama.Chunk{Done: true})
+}
+
+func TestEffortAndToolChoiceReachTheBackend(t *testing.T) {
+	eng := &effortEngine{fakeEngine: fakeEngine{caps: map[string][]string{"m": {"completion", "tools"}}}}
+	s := New(Options{Backend: eng, APIKey: testKey, Search: stubProvider{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	do(t, http.MethodPost, srv.URL+"/v1/chat/completions", testKey,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"minimal"}`).Body.Close()
+	if eng.got.Effort != "low" || len(eng.got.Tools) != 1 {
+		t.Fatalf("effort %q, tools %d", eng.got.Effort, len(eng.got.Tools))
+	}
+	do(t, http.MethodPost, srv.URL+"/v1/chat/completions", testKey,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"none","tool_choice":"none"}`).Body.Close()
+	if eng.got.Effort != "none" || len(eng.got.Tools) != 0 {
+		t.Fatalf("effort %q, tools %d — tool_choice none must keep search out", eng.got.Effort, len(eng.got.Tools))
+	}
+	resp := do(t, http.MethodPost, srv.URL+"/v1/chat/completions", testKey,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"reasoning_effort":"max"}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown effort: status %d", resp.StatusCode)
+	}
+}
+
+type stubProvider struct{}
+
+func (stubProvider) Name() string { return "stub" }
+func (stubProvider) Search(ctx context.Context, q string, n int) ([]search.Result, error) {
+	return nil, nil
 }

@@ -40,6 +40,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.mode != pickerNone {
 		return m.handlePickerKey(msg)
 	}
+	if m.menu != nil {
+		return m, m.handleMenuKey(msg)
+	}
 	if m.graphOpen {
 		return m.handleGraphKey(msg)
 	}
@@ -54,6 +57,15 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.attachFocus >= 0 {
 		return m.handleChipKey(msg)
+	}
+
+	// The composer's controls. They work mid-reply too: the choice applies
+	// to the next message.
+	switch msg.String() {
+	case "ctrl+t":
+		return m, m.cycleEffort()
+	case "shift+tab":
+		return m, m.toggleSearch()
 	}
 
 	// A bracketed paste arrives as one big KeyRunes. It is always handled
@@ -271,6 +283,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		m.clearSelection()
 		if m.mode == pickerNone && !popupOpen {
+			if cmd, ok := m.clickControls(msg.X, msg.Y); ok {
+				return cmd
+			}
 			return m.clickTranscript(msg.X, msg.Y)
 		}
 	}

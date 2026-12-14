@@ -149,7 +149,12 @@ func (m *Model) startStream() tea.Cmd {
 	events := make(chan streamEvent, streamBuffer)
 	m.events = events
 
-	req := client.ChatRequest{Model: m.sess.Model, Messages: m.sess.Wire()}
+	req := client.ChatRequest{
+		Model:    m.sess.Model,
+		Messages: m.sess.Wire(),
+		Effort:   m.effort(),
+		NoSearch: !m.searchAllowed(),
+	}
 	c := m.client
 
 	go func() {

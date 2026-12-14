@@ -352,12 +352,20 @@ saved with the chat, and not sent back to the model on later turns.
 
 ## The chat interface
 
+The composer's foot holds three controls: the model, how hard a reasoning
+model thinks (**effort**: auto, off, low, medium, high), and whether it may
+search the web. Click one to choose, or use the keys below; each server
+remembers its own choices. Effort reaches models that support it — "off" turns
+thinking off for any model with a thinking switch.
+
 | Key | Action |
 | --- | --- |
 | `enter` | Send |
 | `ctrl+j` | Newline (see [shift+enter](#shiftenter) below) |
 | `esc` | Stop generating, or clear the composer |
 | `ctrl+p` | Switch model — a popup over the chat |
+| `ctrl+t` | Cycle thinking effort: auto, off, low, medium, high |
+| `shift+tab` | Turn the model's web search on or off |
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
 | `ctrl+r` | Regenerate the last reply |

@@ -538,3 +538,19 @@ func sorted(s []string) []string {
 	}
 	return out
 }
+
+func TestTranslateEffort(t *testing.T) {
+	mod := &models.Model{Name: "m"}
+	off, _ := translate(ollama.ChatRequest{Effort: "none", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	if off.ReasoningEffort != "none" || off.ChatTemplateKwargs["enable_thinking"] != false {
+		t.Errorf("off = %+v", off)
+	}
+	high, _ := translate(ollama.ChatRequest{Effort: "high", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	if high.ReasoningEffort != "high" || high.ChatTemplateKwargs != nil {
+		t.Errorf("high = %+v", high)
+	}
+	auto, _ := translate(ollama.ChatRequest{Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	if auto.ReasoningEffort != "" || auto.ChatTemplateKwargs != nil {
+		t.Errorf("auto = %+v", auto)
+	}
+}
