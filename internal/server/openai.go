@@ -36,7 +36,13 @@ type chatCompletionRequest struct {
 	MaxTokens           *int `json:"max_tokens"`
 	MaxCompletionTokens *int `json:"max_completion_tokens"`
 
-	Stop           stringList      `json:"stop"`
+	Stop stringList `json:"stop"`
+	// ReasoningEffort is OpenAI's: "none" turns a reasoning model's thinking
+	// off; "minimal", "low", "medium" and "high" ask for a level.
+	ReasoningEffort string `json:"reasoning_effort"`
+	// ToolChoice "none" keeps the gateway's own tools — web search — out of
+	// the request. It is how a client withholds permission to search.
+	ToolChoice     json.RawMessage `json:"tool_choice"`
 	Seed           *int            `json:"seed"`
 	ResponseFormat *responseFormat `json:"response_format"`
 	StreamOptions  *streamOptions  `json:"stream_options"`
@@ -180,10 +186,25 @@ func (r *chatCompletionRequest) toOllama() (ollama.ChatRequest, error) {
 	}
 
 	req := ollama.ChatRequest{Model: r.Model, Messages: msgs, Options: opts}
+	switch effort := strings.ToLower(strings.TrimSpace(r.ReasoningEffort)); effort {
+	case "":
+	case "none", "low", "medium", "high":
+		req.Effort = effort
+	case "minimal":
+		req.Effort = "low"
+	default:
+		return ollama.ChatRequest{}, fmt.Errorf("`reasoning_effort` must be none, minimal, low, medium or high, not %q", r.ReasoningEffort)
+	}
 	if r.ResponseFormat != nil && r.ResponseFormat.Type == "json_object" {
 		req.Format = "json"
 	}
 	return req, nil
+}
+
+// toolsRefused reports a request that set tool_choice to "none".
+func (r *chatCompletionRequest) toolsRefused() bool {
+	var choice string
+	return json.Unmarshal(r.ToolChoice, &choice) == nil && choice == "none"
 }
 
 // ---------------------------------------------------------------------------
@@ -285,9 +306,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The model can only search if the gateway was started with a provider and
-	// the model itself advertises tool support.
-	s.prepareTools(r.Context(), &ollamaReq)
+	// The model can only search if the gateway was started with a provider,
+	// the model itself advertises tool support, and the client did not say
+	// tool_choice "none".
+	if !req.toolsRefused() {
+		s.prepareTools(r.Context(), &ollamaReq)
+	}
 
 	if req.Stream {
 		s.streamChat(w, r, req, ollamaReq)

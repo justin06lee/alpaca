@@ -15,8 +15,8 @@ import (
 const composerMinRows = 3
 
 // composerRows is the height of the framed input at rest: the minimum text
-// rows plus the border above and below.
-const composerRows = composerMinRows + 2
+// rows, a blank row and the controls, plus the border above and below.
+const composerRows = composerMinRows + 4
 
 // slideDuration is how long the composer takes to travel from the middle of the
 // screen down to its dock. A plain glide reads best kept brisk: long enough to
@@ -204,7 +204,7 @@ func (m *Model) renderComposer(width int) string {
 		body := m.spinner.View() + " " + styleMuted.Render(m.thinkingLabel()+
 			strings.Repeat(" ", maxInt(0, inner-lipgloss.Width(m.thinkingLabel())-2)))
 		return frame.Width(frameWidth).Render(body + "\n" +
-			styleFaint.Render("esc to stop") + "\n")
+			styleFaint.Render("esc to stop") + "\n\n" + m.controlsRow(inner))
 	}
 
 	// Width first, then height: the row count depends on where lines wrap.
@@ -215,7 +215,9 @@ func (m *Model) renderComposer(width int) string {
 	if chips := m.attachmentChips(inner); chips != "" {
 		body = chips + "\n" + body
 	}
-	return frame.Width(frameWidth).Render(body)
+	// The controls live inside the box, under a blank row, so the composer
+	// reads as one taller piece with its settings at its foot.
+	return frame.Width(frameWidth).Render(body + "\n\n" + m.controlsRow(inner))
 }
 
 // thinkingLabel is the rotating status shown before the first token lands.
@@ -273,8 +275,6 @@ func (m *Model) welcomeBlock(composerWidth int) string {
 		centre.Render(styleGreeting.Render(m.greeting)),
 		"",
 		centre.Render(m.renderComposer(composerWidth)),
-		"",
-		centre.Render(styleFaint.Render("enter to send  ·  ctrl+j newline  ·  ? for keys")),
 	}
 	return strings.Join(parts, "\n")
 }

@@ -135,6 +135,11 @@ type oaiRequest struct {
 	Stop           []string          `json:"stop,omitempty"`
 	ResponseFormat map[string]string `json:"response_format,omitempty"`
 	Tools          []ollama.Tool     `json:"tools,omitempty"`
+	// ReasoningEffort reaches templates that take a level; "none" with
+	// enable_thinking false turns thinking off for the ones that only have
+	// a switch.
+	ReasoningEffort    string         `json:"reasoning_effort,omitempty"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
 type oaiChunk struct {
@@ -191,6 +196,12 @@ func translate(req ollama.ChatRequest, mod *models.Model) (oaiRequest, error) {
 	}
 	if req.Format == "json" {
 		out.ResponseFormat = map[string]string{"type": "json_object"}
+	}
+	if req.Effort != "" {
+		out.ReasoningEffort = req.Effort
+		if req.Effort == "none" {
+			out.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+		}
 	}
 
 	hasSystem := false

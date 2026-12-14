@@ -41,6 +41,11 @@ type Profile struct {
 	// GraphModel is the model /graph summarizes conversations with; empty
 	// means the session's chat model does double duty.
 	GraphModel string `json:"graph_model,omitempty"`
+	// Effort is the reasoning effort chats ask for: "" lets the model decide,
+	// "none", "low", "medium" or "high" ask.
+	Effort string `json:"effort,omitempty"`
+	// NoSearch withholds permission for the model to search the web.
+	NoSearch bool `json:"no_search,omitempty"`
 
 	// Local marks the profile that stands for the Ollama daemon on this
 	// machine. It has no connect string and no routes: chat reaches it
@@ -194,7 +199,7 @@ func (p *Profiles) ByID(id string) (*Profile, bool) {
 func (p *Profiles) Get(name string) (*Profile, error) {
 	if len(p.Entries) == 0 {
 		return nil, errors.New("no servers linked yet\n" +
-			"  On this machine: `alpaca chat --local` (ollama must be running).\n" +
+			"  On this machine: `alpaca install llama3.2`, then `alpaca chat --local`.\n" +
 			"  From another machine: `alpaca serve`, then `alpaca link` the connect string")
 	}
 	if name == "" {

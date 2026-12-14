@@ -76,6 +76,11 @@ var (
 	styleGreeting = lipgloss.NewStyle().Foreground(colorText)
 
 	// The composer's frame, quiet until it has focus.
+	// The composer's controls sit on a slightly lifted tone rather than in
+	// boxes; one that cannot be used drops back to faint text.
+	styleControl    = lipgloss.NewStyle().Foreground(colorText).Background(lipgloss.Color("#2A231E"))
+	styleControlOff = lipgloss.NewStyle().Foreground(colorFaint)
+
 	styleComposer = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(colorFaint).

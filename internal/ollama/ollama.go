@@ -167,6 +167,12 @@ type ChatRequest struct {
 	// Tools the model may call. Only models advertising the "tools" capability
 	// act on these; others ignore them.
 	Tools []Tool `json:"tools,omitempty"`
+	// Effort is how hard a reasoning model should think: "" leaves it to
+	// the model, "none" turns thinking off, "low", "medium" and "high" ask
+	// for a level. Each backend sends it in its own form.
+	Effort string `json:"-"`
+	// Think is Effort in Ollama's form, filled in by Chat.
+	Think any `json:"think,omitempty"`
 }
 
 // Stats are the counters Ollama reports when a generation finishes.
@@ -232,6 +238,13 @@ func (f chatFrame) chunk() Chunk {
 // error from onChunk aborts the stream and is propagated to the caller.
 func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) error) error {
 	req.Stream = true
+	switch req.Effort {
+	case "":
+	case "none":
+		req.Think = false
+	default:
+		req.Think = req.Effort
+	}
 	resp, err := c.post(ctx, "/api/chat", req)
 	if err != nil {
 		return err

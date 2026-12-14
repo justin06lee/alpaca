@@ -53,6 +53,19 @@ type Model struct {
 	// happens as the status bar is going away, so it is kept for Err.
 	exitSaveErr error
 	client      *client.Client
+	// The composer's controls (see controls.go): the open dropdown, where the
+	// chips were last drawn, and what the server said it can do.
+	menu           *controlMenu
+	drawnChips     []chip
+	chipRow        int
+	chipSpans      []chipSpan
+	menuX, menuY   int
+	searchKnown    bool
+	searchOnServer bool
+	// Choices for a chat with no profile to remember them on (the demo).
+	effortChoice   string
+	noSearchChoice bool
+
 	// installing is the model an install is fetching, while one runs;
 	// installCancel stops it.
 	installing    string
@@ -200,6 +213,8 @@ func New(connect Connector, store *session.Store, profiles *config.Profiles, pro
 	// back; disabling it keeps bracketed paste the single path in, which is
 	// where oversized pastes get staged as attachments.
 	input.KeyMap.Paste.SetEnabled(false)
+	// ctrl+t cycles the reasoning effort instead of transposing characters.
+	input.KeyMap.TransposeCharacterBackward.SetEnabled(false)
 
 	spin := spinner.New()
 	spin.Spinner = spinner.Dot
@@ -222,6 +237,7 @@ func New(connect Connector, store *session.Store, profiles *config.Profiles, pro
 		viewMsg:     -1,
 		editFrom:    -1,
 		copiedBlock: -1,
+		chipRow:     -1,
 	}
 }
 
@@ -314,7 +330,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.client = msg.client
-		return m, loadModels(m.client)
+		return m, tea.Batch(loadModels(m.client), loadInfo(m.client))
+
+	case infoMsg:
+		if msg.ok {
+			m.searchKnown, m.searchOnServer = true, msg.search
+		}
+		return m, nil
 
 	case slideTickMsg:
 		if !m.sliding {
@@ -503,6 +525,8 @@ func modelRef(name string) string {
 // paints any active highlight on top.
 func (m *Model) View() string {
 	frame := m.viewFrame()
+	m.locateChips(frame)
+	frame = m.menuOverlay(frame)
 	m.lastFrame = frame
 	return m.applySelection(frame)
 }

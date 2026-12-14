@@ -31,6 +31,11 @@ type ChatRequest struct {
 	Messages    []Message
 	Temperature *float64
 	MaxTokens   *int
+	// Effort is how hard a reasoning model thinks: "" leaves it to the
+	// model; "none", "low", "medium" or "high" ask.
+	Effort string
+	// NoSearch withholds permission for the model to search the web.
+	NoSearch bool
 }
 
 // Usage reports token counts for a completed reply.
@@ -93,6 +98,10 @@ type Info struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Models  int    `json:"models"`
+	// Search reports whether the server can search the web for the model.
+	Search struct {
+		Enabled bool `json:"enabled"`
+	} `json:"search"`
 	// Backend is what runs the server's models.
 	Backend struct {
 		Name     string `json:"name"`
@@ -142,6 +151,12 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 	}
 	if req.MaxTokens != nil {
 		payload["max_tokens"] = *req.MaxTokens
+	}
+	if req.Effort != "" {
+		payload["reasoning_effort"] = req.Effort
+	}
+	if req.NoSearch {
+		payload["tool_choice"] = "none"
 	}
 
 	resp, err := c.post(ctx, "/v1/chat/completions", payload)
