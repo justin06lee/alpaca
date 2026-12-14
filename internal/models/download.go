@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -308,4 +309,15 @@ func (f *fetcher) fetchInto(ctx context.Context, rawURL string, out *os.File, ha
 	}
 	f.report(Progress{Status: "downloading", File: label, Completed: have, Total: total})
 	return have, nil
+}
+
+// DownloadFile fetches rawURL into dst with the same guarantees an install
+// gets: resumable from dst+".part", and checked against size and sum (hex
+// SHA-256) when they are given.
+func DownloadFile(ctx context.Context, rawURL, dst string, size int64, sum, userAgent string, progress func(Progress)) error {
+	if progress == nil {
+		progress = func(Progress) {}
+	}
+	f := &fetcher{client: newHTTPClient(), userAgent: userAgent, report: progress}
+	return f.download(ctx, rawURL, dst, filepath.Base(dst), size, sum)
 }

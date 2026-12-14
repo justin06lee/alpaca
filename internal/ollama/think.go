@@ -30,7 +30,7 @@ const (
 	thinkAnswer
 )
 
-// thinkFilter removes a leading <think>…</think> block from a streamed reply.
+// ThinkFilter removes a leading <think>…</think> block from a streamed reply.
 //
 // It works on fragments, because that is how a reply arrives and a tag can be
 // split across any two of them. Text that might still be part of a tag is held
@@ -39,14 +39,14 @@ const (
 //
 // Only a block that opens the reply is treated as reasoning. The same tag
 // later on is the model writing about tags, and is left alone.
-type thinkFilter struct {
+type ThinkFilter struct {
 	state thinkState
 	held  string
 }
 
-// feed takes the next fragment of a reply and returns the part of it — plus
+// Feed takes the next fragment of a reply and returns the part of it — plus
 // anything held back earlier — that is known to be answer text.
-func (f *thinkFilter) feed(fragment string) string {
+func (f *ThinkFilter) Feed(fragment string) string {
 	if f.state == thinkAnswer {
 		return fragment
 	}
@@ -86,11 +86,11 @@ func (f *thinkFilter) feed(fragment string) string {
 	return f.release()
 }
 
-// flush is called when the reply ends, and returns text that was being held
+// Flush is called when the reply ends, and returns text that was being held
 // in case it became a tag and never did — a reply that is only "<", say.
 // Reasoning that was never closed, and the whitespace after a block that was,
 // are not answer text and are dropped.
-func (f *thinkFilter) flush() string {
+func (f *ThinkFilter) Flush() string {
 	if f.state != thinkUndecided {
 		f.held = ""
 		return ""
@@ -99,7 +99,7 @@ func (f *thinkFilter) flush() string {
 }
 
 // release hands over everything held and passes the rest of the reply through.
-func (f *thinkFilter) release() string {
+func (f *ThinkFilter) release() string {
 	out := f.held
 	f.held = ""
 	f.state = thinkAnswer

@@ -71,6 +71,12 @@ func New(base string) (*Client, error) {
 // BaseURL reports the daemon address, for diagnostics.
 func (c *Client) BaseURL() string { return c.base.String() }
 
+// Name identifies the backend.
+func (c *Client) Name() string { return "ollama" }
+
+// Location is where the daemon is, for diagnostics.
+func (c *Client) Location() string { return c.BaseURL() }
+
 func (c *Client) url(path string) string {
 	u := *c.base
 	u.Path = strings.TrimRight(u.Path, "/") + path
@@ -87,6 +93,9 @@ type Message struct {
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// ToolName identifies which tool a role:"tool" message is answering.
 	ToolName string `json:"tool_name,omitempty"`
+	// ToolCallID ties a role:"tool" message to the call it answers, for
+	// backends that match them by id rather than by name.
+	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
 // Tool describes a function the model may call.
@@ -236,7 +245,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 
 	// Reasoning the daemon left inline is taken out here, at the source, so
 	// that Content means the same thing for every model: the answer.
-	var think thinkFilter
+	var think ThinkFilter
 
 	for scan.Scan() {
 		line := bytes.TrimSpace(scan.Bytes())
@@ -251,12 +260,12 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 			return fmt.Errorf("ollama: %s", frame.Error)
 		}
 		chunk := frame.chunk()
-		chunk.Content = think.feed(chunk.Content)
+		chunk.Content = think.Feed(chunk.Content)
 		if frame.Done {
 			// Text held back in case it was the start of a tag is the answer
 			// after all. It goes out ahead of the final frame rather than on
 			// it: that frame is read for its counters, not its content.
-			if rest := chunk.Content + think.flush(); rest != "" {
+			if rest := chunk.Content + think.Flush(); rest != "" {
 				if err := onChunk(Chunk{Content: rest}); err != nil {
 					return err
 				}
@@ -425,6 +434,12 @@ func (e *APIError) Error() string {
 	}
 	return fmt.Sprintf("ollama %s: %s", e.Path, e.Message)
 }
+
+// StatusCode is the daemon's HTTP status.
+func (e *APIError) StatusCode() int { return e.Status }
+
+// ClientMessage is the daemon's own description of the failure.
+func (e *APIError) ClientMessage() string { return e.Message }
 
 // NotFound reports whether the error is a 404, which for /api/chat means the
 // model is not installed.

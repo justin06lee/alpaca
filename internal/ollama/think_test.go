@@ -11,12 +11,12 @@ import (
 // filterFragments runs a reply through the filter in the given fragments and
 // returns the answer text it let through.
 func filterFragments(fragments ...string) string {
-	var f thinkFilter
+	var f ThinkFilter
 	var out strings.Builder
 	for _, fragment := range fragments {
-		out.WriteString(f.feed(fragment))
+		out.WriteString(f.Feed(fragment))
 	}
-	out.WriteString(f.flush())
+	out.WriteString(f.Flush())
 	return out.String()
 }
 
@@ -83,12 +83,12 @@ func TestThinkFilterIsTheSameHoweverTheReplyIsCut(t *testing.T) {
 // Nothing already handed on may be taken back, so answer text must never be
 // held once the block is behind it: each token shows up as it arrives.
 func TestThinkFilterDoesNotDelayTheAnswer(t *testing.T) {
-	var f thinkFilter
-	if got := f.feed("<think>plan</think>\n\n"); got != "" {
+	var f ThinkFilter
+	if got := f.Feed("<think>plan</think>\n\n"); got != "" {
 		t.Fatalf("reasoning let through: %q", got)
 	}
 	for _, token := range []string{"Hey", "!", " <", "b>"} {
-		if got := f.feed(token); got != token {
+		if got := f.Feed(token); got != token {
 			t.Errorf("feed(%q) = %q, want it passed straight through", token, got)
 		}
 	}
