@@ -354,8 +354,10 @@ saved with the chat, and not sent back to the model on later turns.
 
 The composer's foot holds three controls: the model, how hard a reasoning
 model thinks (**effort**: auto, off, low, medium, high), and whether it may
-search the web. Click one to choose, or use the keys below; each server
-remembers its own choices. Effort reaches models that support it — "off" turns
+search the web. Press `↓` from the last line of your message to step onto
+them: `←`/`→` or `h`/`l` move along the row, `enter` (or `↓`/`j`) opens one and
+lays its choices out in the row, `esc` (or `↑`/`k`) goes back. A click works
+too, and each has its own key below; each server remembers its own choices. Effort reaches models that support it — "off" turns
 thinking off for any model with a thinking switch.
 
 | Key | Action |
@@ -366,6 +368,7 @@ thinking off for any model with a thinking switch.
 | `ctrl+p` | Switch model — a popup over the chat |
 | `ctrl+t` | Cycle thinking effort: auto, off, low, medium, high |
 | `shift+tab` | Turn the model's web search on or off |
+| `↓` from the last line | Step onto the model, effort and web-search controls |
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
 | `ctrl+r` | Regenerate the last reply |
