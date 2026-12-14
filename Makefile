@@ -100,7 +100,8 @@ where:
 test:
 	go test ./... -race -timeout 300s
 
-# Exercises the paths that need a real ollama daemon and a real router.
+# Exercises the paths that need a real ollama daemon and a real router
+# (the Ollama backend is opt-in, via --ollama).
 test-live:
 	ALPACA_LIVE=1 go test ./... -race -timeout 600s -v
 

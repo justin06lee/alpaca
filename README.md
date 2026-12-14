@@ -4,8 +4,8 @@
 
 # alpaca
 
-**Self-host a model with Ollama and reach it from every machine you own.**<br>
-*One binary serves an OpenAI-compatible API — the client finds it on its own.*
+**Run open-weight models yourself and reach them from every machine you own.**<br>
+*One binary installs the weights, runs them, and serves an OpenAI-compatible API — fully local.*
 
 </div>
 
@@ -13,30 +13,37 @@
 
 ## Setup
 
-You need [Ollama](https://ollama.com) running with at least one model pulled:
-
-```sh
-ollama pull llama3.2
-```
-
-Then build alpaca and put it on your PATH (see
+Build alpaca and put it on your PATH (see
 [Building and installing](#building-and-installing) for the details):
 
 ```sh
 make install
 ```
 
-On the machine with the model, chat with it directly:
+Then install a model. alpaca runs models itself, with
+[llama.cpp](https://github.com/ggml-org/llama.cpp); the first model you install
+fetches that engine too:
+
+```sh
+alpaca install llama3.2                   # from Ollama's library
+alpaca install hf:bartowski/Qwen3-8B-GGUF  # from Hugging Face
+alpaca install --from-ollama              # whatever Ollama already has here
+```
+
+Models Ollama already downloaded are hard-linked out of `~/.ollama`, so they
+cost no download and no disk space, and Ollama does not need to be running —
+or installed — to use them. See [Models](#models) for every source.
+
+On the machine with the models, chat:
 
 ```sh
 alpaca chat
 ```
 
-With nothing linked yet, that talks to the Ollama daemon on this machine
-(`http://127.0.0.1:11434`). `--local` forces the same thing even when a remote
-server is already the default, and `--ollama URL` points at a daemon that is
-not on the default port. `alpaca ask --local` and `alpaca models --local` are
-the one-shot versions. The model you pick is remembered for next time.
+With nothing linked yet, that runs the models on this machine. `--local` forces
+the same thing even when a remote server is already the default.
+`alpaca ask --local` and `alpaca models --local` are the one-shot versions. The
+model you pick is remembered for next time.
 
 Web search stays with `alpaca serve`. Link to a server started with `--search`
 when you want `/search`; a direct local chat reaches the model itself.
@@ -57,10 +64,10 @@ alpaca chat
 That is the whole setup for a remote machine. The connect string carries the
 API key, the pinned certificate, and every route to the server, so there is
 nothing else to configure and nothing to re-enter later. Linking makes that
-server the default when the default was the local daemon, so the next
+server the default when the default was this machine, so the next
 `alpaca chat` reaches the machine you just linked. `alpaca chat --local` still
-reaches the daemon on this machine. Each linked server remembers its own model
-and system prompt.
+uses the models here. Each linked server remembers its own model and system
+prompt.
 
 ### Trying it without a server
 
@@ -71,7 +78,7 @@ alpaca chat --demo
 ```
 
 That runs the real chat interface against a canned server inside the binary —
-no gateway, no Ollama, no network. Streaming, markdown, the model picker, saved
+no gateway, no engine, no network. Streaming, markdown, the model picker, saved
 chats, and the web-search status line all behave as they normally do; only the
 replies are fake. Ask for **code** or **markdown**, or mention **search**, to see
 different parts of the renderer.
@@ -79,13 +86,102 @@ different parts of the renderer.
 Demo sessions are written to a temporary directory and deleted on exit, so
 poking at it never mixes fake conversations into your real history.
 
+## Models
+
+`alpaca install` takes a model from wherever it is:
+
+| You type | What happens |
+| --- | --- |
+| `llama3.2`, `qwen3:8b`, `nanbeige/Nanbeige4.3-3B:bf16` | Ollama naming. Linked from `~/.ollama` if Ollama has it, otherwise downloaded from Ollama's registry — no daemon either way |
+| `hf:owner/repo` | A Hugging Face GGUF repository. Picks `Q4_K_M` (then the nearest sensible quantization) |
+| `hf:owner/repo:Q8_0` | That quantization. `hf.co/owner/repo:Q8_0` and a `huggingface.co` link work too |
+| `hf:owner/repo/path/file.gguf` | That exact file |
+| `https://host/model.gguf` | Any GGUF on the web |
+| `./model.gguf` | A file on this machine, linked into place |
+| `engine` | llama.cpp itself (done for you with the first model) |
+
+`alpaca install --from-ollama` links every model in Ollama's store at once.
+`OLLAMA_MODELS` is honoured when the store is somewhere else.
+
+- **Linking, not copying.** Weights already on this machine are hard-linked
+  (symlinked across filesystems), so an 8 GB model costs nothing to bring over
+  and keeps working if Ollama is uninstalled. `alpaca remove` only removes the
+  link.
+- **Downloads are checked and resumable.** Each file is verified against the
+  SHA-256 its source publishes — Ollama's layer digests, Hugging Face's LFS
+  hashes — and a broken or tampered file is deleted rather than installed.
+  An interrupted install resumes where it stopped.
+- **Only GGUF.** Anything that is not a GGUF model file is refused after
+  download. A model sharded across `-00001-of-0000N` files is fetched whole; a
+  vision projector (`mmproj`) in the same repository comes along, so the model
+  can read images.
+- **Gated Hugging Face repositories** need `HF_TOKEN` set to an access token.
+  It is sent to Hugging Face only, never to a CDN or any other host.
+- `--name` installs under a name of your choosing; `--profile NAME` installs on
+  a linked server instead of this machine.
+
+Inside the chat interface, `/install <model>` and `/remove <model>` do the same,
+and the model picker (`ctrl+p`) ends with an *install a model…* row. They act on
+whichever machine you are chatting with, so a laptop linked to a desktop
+installs onto the desktop. A chat with no model yet switches to the one just
+installed.
+
+`alpaca models` lists what is installed, and where it came from.
+
+### The engine
+
+Models run in [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
+`llama-server`, release v1.1.1 (build b12977), pinned in alpaca with a SHA-256
+per platform. alpaca starts one `llama-server` per loaded model and talks to it
+over loopback only, with a key minted for that process alone; its web UI,
+downloader and agent tools stay off, and any `LLAMA_*` setting in your
+environment is kept away from it. Metal is used on Apple silicon; Linux and
+Windows get the CPU build — point `ALPACA_ENGINE` at your own CUDA, ROCm or
+Vulkan `llama-server` to use a GPU there.
+
+One chat model and one embedding model are loaded at a time; a model idle for
+five minutes is unloaded, and quitting stops everything alpaca started.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `alpaca serve --ctx N` / `ALPACA_CTX` | 8192 | context window in tokens (never more than the model supports) |
+| `alpaca serve --keep-alive 10m` / `ALPACA_KEEP_ALIVE` | `5m` | how long an idle model stays loaded; `-1s` keeps it forever |
+| `ALPACA_GPU_LAYERS` | as many as fit | layers offloaded to the GPU |
+| `ALPACA_ENGINE` | the installed build | a `llama-server` of your own |
+
+`alpaca status` shows the engine, the installed models, and any Ollama models
+not linked yet.
+
+### Using an Ollama daemon instead
+
+`--ollama URL` on `chat`, `ask`, `models` and `serve` runs everything through
+an Ollama daemon, as alpaca did before it had its own engine. Models are then
+Ollama's to manage: `/install` and `alpaca install --profile` are refused
+against such a server.
+
+## Fully local
+
+Nothing leaves the machine unless you ask for it:
+
+- **Installs** download from the source you name, and nothing else. They
+  identify themselves only as `User-Agent: alpaca/<version>`, plus your
+  `HF_TOKEN` when you set one, sent to Hugging Face alone.
+- **Web search**, when a server is started with `--search`, queries the
+  SearXNG instance you host. Result pages are never fetched.
+- **On your own network**, `alpaca serve` announces itself over mDNS and asks
+  your router to forward its port (`--no-mdns`, `--no-portmap` turn those off).
+
+There is no telemetry, no update check, and no account. The engine runs with
+`--offline`, so llama.cpp cannot fetch anything either. Prompts and replies stay
+in `~/.config/alpaca/sessions` and in the memory of the process answering them.
+
 ## How it finds the server
 
 You paste one string; after that the address is alpaca's problem, not yours. On
 every launch the client races each route it knows and keeps whichever answers
 first.
 
-<img src="assets/banner.svg" alt="One machine runs ollama and streams tokens to client terminals over lan, tailnet, and tls." width="820">
+<img src="assets/banner.svg" alt="One machine runs the model and streams tokens to client terminals over lan, tailnet, and tls." width="820">
 
 | Route | Transport | When it wins |
 | --- | --- | --- |
@@ -155,8 +251,9 @@ Use `--bind 127.0.0.1` if you only want local access.
 
 `alpaca serve --model gpt-oss:20b` names the model new chats should start on.
 It is listed first in `/v1/models`, which is what alpaca's TUI (and most
-OpenAI clients) adopt for a fresh session — without it, the order is whatever
-ollama reports, and a freshly pulled embedding model would end up the default.
+OpenAI clients) adopt for a fresh session — without it, the most recently
+installed model comes first, and a freshly installed embedding model would end
+up the default.
 The choice persists in `server.json`, so the flag only needs passing once; a
 prefix works (`--model gpt-oss`), and `--model ""` clears it.
 
@@ -236,7 +333,10 @@ client.chat.completions.create(
 ```
 
 Implemented: `/v1/chat/completions` (streaming and buffered), `/v1/models`,
-`/v1/embeddings`, plus `/healthz`, `/api/info`, and `/api/search`.
+`/v1/embeddings`, plus `/healthz`, `/api/info`, `/api/search`, and for model
+management `/api/pull` (`{"model": "<anything alpaca install takes>"}`,
+answering with newline-delimited JSON progress) and `/api/remove`. A file path
+is only accepted by `/api/pull` from the server's own machine.
 
 Supported request fields include `temperature`, `top_p`, `seed`, `stop` (string
 or array), `max_tokens` and `max_completion_tokens`, `response_format:
@@ -246,7 +346,7 @@ fetched — fetching them would turn the gateway into an SSRF proxy into your
 network.
 
 Replies carry the answer only. A reasoning model's thinking is left out,
-whether Ollama reports it separately or the model writes it inline in a
+whether the engine separates it or the model writes it inline in a
 `<think>…</think>` block at the head of its reply — so it is not shown, not
 saved with the chat, and not sent back to the model on later turns.
 
@@ -377,16 +477,19 @@ where you left off.
 ## Commands
 
 ```
+alpaca install <model>        install a model (see Models), and the engine with it
+alpaca install engine         install llama.cpp, the engine that runs models
+alpaca install --from-ollama  link every model Ollama has on this machine
+alpaca remove <model>         uninstall a model
 alpaca chat                   open the chat interface
-alpaca chat --local           chat with the ollama daemon on this machine
+alpaca chat --local           chat with the models on this machine
 alpaca chat --demo            open it with no server, using canned replies
 alpaca serve                  start the API and print a connect string
 alpaca link <connect-string>  save a server (also reads stdin)
 alpaca ask "question"         one-shot answer on stdout
-alpaca ask --local "question" same, against the local daemon
-alpaca models                 list models on the linked server, or the local daemon
-alpaca models --local         list models installed in local ollama
-alpaca status                 show the local daemon and which servers are reachable
+alpaca ask --local "question" same, with the models on this machine
+alpaca models                 list models on the linked server, or this machine
+alpaca status                 show the engine, the models, and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network
 ```
@@ -438,19 +541,25 @@ go build -o alpaca ./cmd/alpaca
 GOOS=linux GOARCH=arm64 go build -o alpaca-linux-arm64 ./cmd/alpaca
 ```
 
-There is no cgo and there are no runtime dependencies, so deploying to another
-machine — an arm64 Ubuntu box, a Raspberry Pi — means copying one file.
+There is no cgo, so deploying to another machine — an arm64 Ubuntu box, a
+Raspberry Pi — means copying one file and running `alpaca install engine` there,
+which fetches the llama.cpp build for that platform.
 
 ## Where things live
 
 Everything sits in `~/.config/alpaca` (override with `ALPACA_HOME`):
 
 ```
+models/          installed models, one directory each  (ALPACA_MODELS moves it)
+engine/          the llama.cpp build that runs them
 server.json      this machine's identity and API key   (serve)
 certs/           self-signed certificate and key       (serve)
-profiles.json    linked servers, and the local daemon  (clients)
+profiles.json    linked servers, and this machine      (clients)
 sessions/        saved chats                           (clients)
 ```
+
+Each model directory holds its weights (or links to them) and a `model.json`
+describing where they came from, their size, quantization and context length.
 
 Files are `0600` and written atomically, so an interrupted save cannot corrupt a
 key or lose history. A `profiles.json.lock` sidecar serialises writers, so two
@@ -458,8 +567,17 @@ alpaca processes updating profiles at once cannot lose each other's changes.
 
 ## Troubleshooting
 
-**"cannot reach ollama."** The daemon is not running, or it is not on
-`127.0.0.1:11434`. Start it with `ollama serve`, or pass `--ollama URL`.
+**"the local engine (llama.cpp) is not installed."** Run `alpaca install engine`,
+or point `ALPACA_ENGINE` at a `llama-server` you already have.
+
+**A model fails to load.** The error quotes llama.cpp's own reason. "unknown
+model architecture" means this llama.cpp build does not support that model yet
+— some models in Ollama's library run only on Ollama's own engine; use
+`--ollama URL` for those. "out of memory" means the model, or its context, does
+not fit: try a smaller quantization or `ALPACA_CTX=4096`.
+
+**"cannot reach ollama."** Only with `--ollama`: the daemon is not running at
+that address.
 
 **"could not reach … on any known route."** Check that `alpaca serve` is still
 running. If the server moved networks, `alpaca discover` will find it, or re-link
@@ -485,8 +603,9 @@ behind carrier-grade NAT. LAN and tailnet are unaffected — see
 hints and public endpoint from the connect string still work; add
 `--no-discovery` to skip the scan and save a couple of seconds.
 
-**A model is missing.** Models come from Ollama on the server, so pull it there:
-`ollama pull qwen2.5`.
+**A model is missing.** Install it on the machine that serves it — from there
+with `alpaca install qwen3`, or from any linked machine with
+`alpaca install --profile NAME qwen3` or `/install qwen3` in the chat.
 
 ## License
 

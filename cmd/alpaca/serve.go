@@ -47,8 +47,8 @@ alpaca serve — publish the models on this machine as a networked API
   --bind ADDR       address to bind (default: all interfaces, IPv4 and IPv6)
   --ctx N           context window per model, in tokens (default 8192, or
                     less if the model's own is smaller)
-  --keep-alive DUR  how long an idle model stays loaded (default 5m; 0s
-                    unloads at once, -1s never)
+  --keep-alive DUR  how long an idle model stays loaded (default 5m; -1s
+                    keeps it loaded until serve stops)
   --ollama URL      serve an Ollama daemon's models instead of running them
                     with alpaca's own engine
   --name NAME       friendly name shown to clients (default: this hostname)
