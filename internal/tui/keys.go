@@ -58,6 +58,9 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.attachFocus >= 0 {
 		return m.handleChipKey(msg)
 	}
+	if m.ctlFocus >= 0 {
+		return m.handleControlKey(msg)
+	}
 
 	// The composer's controls. They work mid-reply too: the choice applies
 	// to the next message.
@@ -105,6 +108,14 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// Otherwise the textarea below moves its own cursor.
+
+	case tea.KeyDown:
+		// Down from the bottom of the text, or while a reply streams in its
+		// place, steps onto the controls at the composer's foot.
+		if m.streaming || m.atLastInputRow() {
+			m.focusControls(0)
+			return m, nil
+		}
 
 	case tea.KeyEnter:
 		if m.streaming {

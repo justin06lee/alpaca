@@ -294,7 +294,7 @@ func (m *Model) finishStream() tea.Cmd {
 	}
 
 	m.refreshViewport(true)
-	m.input.Focus()
+	m.focusInput()
 
 	if saveCmd := m.persist(); saveCmd != nil && cmd == nil {
 		cmd = saveCmd
@@ -343,5 +343,5 @@ func (m *Model) discardStream() {
 	}
 	m.stopStream()
 	m.endStream()
-	m.input.Focus()
+	m.focusInput()
 }

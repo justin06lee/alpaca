@@ -27,36 +27,118 @@ func TestControlKeysCycleAndToggle(t *testing.T) {
 	}
 }
 
-func TestClickingAControlOpensItsMenu(t *testing.T) {
+func runes(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+func TestArrowsAndVimKeysDriveTheControls(t *testing.T) {
+	m := newTestModel(t)
+	m.splashDone = true
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+
+	// ↓ off the (empty) text lands on the first control, the model.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.ctlFocus != 0 || m.input.Focused() {
+		t.Fatalf("↓: focus %d, input focused %v; want the model control and a blurred input", m.ctlFocus, m.input.Focused())
+	}
+	// l and → move along; h comes back; the ends hold.
+	m.Update(runes("l"))
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.ctlFocus != 2 {
+		t.Fatalf("after l, →, →: focus %d, want 2 (web search)", m.ctlFocus)
+	}
+	m.Update(runes("h"))
+	if m.ctlFocus != 1 {
+		t.Fatalf("after h: focus %d, want 1 (effort)", m.ctlFocus)
+	}
+	// enter opens effort's choices on the current one; l l moves to low.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.menu == nil || m.menu.kind != ctlEffort || m.menu.cursor != 0 {
+		t.Fatalf("enter did not open effort on auto: %+v", m.menu)
+	}
+	m.Update(runes("l"))
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.effort() != "low" || m.menu != nil || m.ctlFocus != -1 || !m.input.Focused() {
+		t.Fatalf("choosing: effort %q, menu %v, focus %d, input focused %v; want low and back in the text",
+			m.effort(), m.menu, m.ctlFocus, m.input.Focused())
+	}
+
+	// esc inside the choices goes back to the row without choosing; k leaves it.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(runes("l"))
+	m.Update(runes("l"))
+	m.Update(runes("j"))
+	if m.menu == nil || m.menu.kind != ctlSearch {
+		t.Fatalf("j on web search did not open it: %+v", m.menu)
+	}
+	m.Update(runes("l"))
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.menu != nil || m.ctlFocus != 2 || !m.searchAllowed() {
+		t.Fatalf("esc: menu %v, focus %d, search %v; want the row, nothing changed", m.menu, m.ctlFocus, m.searchAllowed())
+	}
+	m.Update(runes("k"))
+	if m.ctlFocus != -1 || !m.input.Focused() {
+		t.Fatalf("k: focus %d; want back in the text", m.ctlFocus)
+	}
+
+	// Typing from the row goes to the text.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(runes("w"))
+	if m.ctlFocus != -1 || m.input.Value() != "w" {
+		t.Fatalf("typing from the row: focus %d, text %q", m.ctlFocus, m.input.Value())
+	}
+}
+
+func TestDownOnlyLeavesTheTextFromItsLastRow(t *testing.T) {
+	m := newTestModel(t)
+	m.splashDone = true
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+	m.input.SetValue("one\ntwo")
+	m.input.CursorStart()
+	m.Update(tea.KeyMsg{Type: tea.KeyUp}) // to the first line
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.ctlFocus != -1 {
+		t.Fatal("↓ from the first of two lines left the text")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.ctlFocus != 0 {
+		t.Fatalf("↓ from the last line: focus %d, want the controls", m.ctlFocus)
+	}
+}
+
+func TestClickingAControlOpensItsChoices(t *testing.T) {
 	m := newTestModel(t)
 	m.splashDone = true
 	m.sess.Model = "llama3.2:latest"
 	m.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
 	m.View()
-	var effort *chipSpan
-	for i := range m.chipSpans {
-		if m.chipSpans[i].kind == ctlEffort {
-			effort = &m.chipSpans[i]
+	find := func(kind controlKind, choice int) *ctlSpan {
+		for i := range m.ctlSpans {
+			if m.ctlSpans[i].kind == kind && m.ctlSpans[i].choice == choice {
+				return &m.ctlSpans[i]
+			}
 		}
+		t.Fatalf("control %d choice %d not on screen: row %d, spans %+v", kind, choice, m.ctlRow, m.ctlSpans)
+		return nil
 	}
-	if effort == nil {
-		t.Fatalf("effort control not found on screen: row %d, spans %+v", m.chipRow, m.chipSpans)
-	}
-	m.clickControls(effort.x0+1, m.chipRow)
+	effort := find(ctlEffort, -1)
+	m.clickControls(effort.x0, m.ctlRow)
 	if m.menu == nil || m.menu.kind != ctlEffort {
-		t.Fatal("click did not open the effort menu")
+		t.Fatal("click did not open effort's choices")
 	}
 	m.View()
-	// Fourth row: "medium".
-	m.clickControls(m.menuX+3, m.menuY+1+3)
+	medium := find(ctlEffort, 3)
+	m.clickControls(medium.x1-1, m.ctlRow)
 	if m.menu != nil || m.effort() != "medium" {
 		t.Fatalf("menu %v, effort %q, want medium chosen", m.menu, m.effort())
 	}
-	// Keyboard: open, move, choose.
-	m.clickControls(effort.x0+1, m.chipRow)
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.effort() != "high" {
-		t.Errorf("keyboard choice: effort %q, want high", m.effort())
+	// A click off the row closes open choices.
+	m.View()
+	m.clickControls(find(ctlSearch, -1).x0, m.ctlRow)
+	if m.menu == nil {
+		t.Fatal("click did not open web search's choices")
+	}
+	if _, ok := m.clickControls(0, 0); ok || m.menu != nil || !m.input.Focused() {
+		t.Fatalf("click elsewhere: menu %v, input focused %v", m.menu, m.input.Focused())
 	}
 }
