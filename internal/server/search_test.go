@@ -142,7 +142,7 @@ func newSearchGateway(t *testing.T, provider search.Provider, daemon http.Handle
 		t.Fatalf("ollama.New: %v", err)
 	}
 	srv := New(Options{
-		Ollama: client, APIKey: testKey, ID: "id", Name: "n", Version: "test",
+		Backend: client, APIKey: testKey, ID: "id", Name: "n", Version: "test",
 		Search: provider, SearchResults: 3,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

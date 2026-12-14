@@ -14,17 +14,20 @@ import (
 	"github.com/justin06lee/alpaca/internal/server"
 )
 
-// LocalOptions configures an in-process gateway in front of a local Ollama
-// daemon.
+// LocalOptions configures an in-process gateway in front of the models on
+// this machine.
 //
-// The chat client speaks the gateway's OpenAI API, not Ollama's native one.
-// Standing that gateway up inside the process — bound to a loopback port that
-// dies with it — is what lets `alpaca chat --local` reuse streaming, model
-// listing, and the rest of the gateway without publishing anything or minting
-// a connect string.
+// The chat client speaks the gateway's OpenAI API, not a backend's native
+// one. Standing that gateway up inside the process — bound to a loopback port
+// that dies with it — is what lets `alpaca chat --local` reuse streaming,
+// model listing, installs and the rest of the gateway without publishing
+// anything or minting a connect string.
 type LocalOptions struct {
-	// OllamaURL is the daemon address. Empty means the default localhost port.
-	OllamaURL string
+	// Backend runs the models: alpaca's engine, or an Ollama daemon.
+	Backend server.Backend
+	// Close, when set, runs after the gateway shuts down. The engine uses it
+	// to stop the llama-server processes it started.
+	Close func()
 	// Model, when set, is listed first in /v1/models, which is what a fresh
 	// chat adopts when the session has no model yet.
 	Model string
@@ -66,25 +69,29 @@ func UnreachableOllama(baseURL string, err error) error {
 		"  (%v)", baseURL, err)
 }
 
-// NewLocal starts an in-process gateway pointed at a local Ollama daemon and
-// returns a client already connected to it.
+// NewLocal starts an in-process gateway in front of opts.Backend and returns
+// a client already connected to it.
 //
-// The stop function shuts the gateway down. It is safe to call more than once.
-// On failure stop is nil: nothing was left running.
-func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
+// The stop function shuts the gateway down, then runs opts.Close. It is safe
+// to call more than once. On failure stop is nil and opts.Close has already
+// run: nothing was left running.
+func NewLocal(ctx context.Context, opts LocalOptions) (c *Client, stop func(), err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	daemon, err := ollama.New(opts.OllamaURL)
-	if err != nil {
-		return nil, nil, err
+	if opts.Backend == nil {
+		return nil, nil, fmt.Errorf("no backend to run models with")
 	}
-	// A version check is enough to know the daemon is there. Callers have
-	// already run ProbeOllama to report on it; fetching the whole model list
-	// again here only to discard it would delay every local start.
-	if _, err := daemon.Version(ctx); err != nil {
-		return nil, nil, UnreachableOllama(daemon.BaseURL(), err)
+	closeBackend := func() {
+		if opts.Close != nil {
+			opts.Close()
+		}
 	}
+	defer func() {
+		if err != nil {
+			closeBackend()
+		}
+	}()
 	key, err := config.NewAPIKey()
 	if err != nil {
 		return nil, nil, err
@@ -108,7 +115,7 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 	session.Local = true
 
 	gateway := server.New(server.Options{
-		Ollama:       daemon,
+		Backend:      opts.Backend,
 		APIKey:       key,
 		ID:           session.ID,
 		Name:         session.Name,
@@ -129,15 +136,18 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 	go func() { _ = httpSrv.Serve(ln) }()
 
 	var once sync.Once
-	stop := func() {
+	stopGateway := func() {
 		once.Do(func() {
 			shutCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			_ = httpSrv.Shutdown(shutCtx)
 		})
 	}
+	// On failure the deferred close above handles the backend; only the
+	// gateway is this function's to stop.
+	stop = stopGateway
 
-	c, err := newClient(&session, Route{
+	c, err = newClient(&session, Route{
 		Endpoint: ln.Addr().String(),
 		Source:   SourceLocal,
 	})
@@ -157,7 +167,11 @@ func NewLocal(ctx context.Context, opts LocalOptions) (*Client, func(), error) {
 		cancel()
 		if readyErr == nil {
 			c.route.Latency = time.Since(start)
-			return c, stop, nil
+			var closeOnce sync.Once
+			return c, func() {
+				stopGateway()
+				closeOnce.Do(closeBackend)
+			}, nil
 		}
 		if ctx.Err() != nil {
 			stop()

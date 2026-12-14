@@ -314,7 +314,7 @@ func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.C
 
 		var calls []ollama.ToolCall
 
-		err := s.opts.Ollama.Chat(r.Context(), req, func(ch ollama.Chunk) error {
+		err := s.opts.Backend.Chat(r.Context(), req, func(ch ollama.Chunk) error {
 			if len(ch.ToolCalls) > 0 {
 				calls = append(calls, ch.ToolCalls...)
 			}
@@ -414,7 +414,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 		var calls []ollama.ToolCall
 		producedContent := false
 
-		err = s.opts.Ollama.Chat(r.Context(), ollamaReq, func(ch ollama.Chunk) error {
+		err = s.opts.Backend.Chat(r.Context(), ollamaReq, func(ch ollama.Chunk) error {
 			// A tool call normally arrives complete in its own frame with no
 			// prose. Collecting it without starting the stream is what lets a
 			// search happen invisibly before the first token of the real answer.
@@ -513,7 +513,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
-	models, err := s.opts.Ollama.Models(r.Context())
+	models, err := s.opts.Backend.Models(r.Context())
 	if err != nil {
 		s.writeUpstreamError(w, r, err)
 		return
@@ -538,7 +538,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 			ID:            m.Name,
 			Object:        "model",
 			Created:       m.ModifiedAt.Unix(),
-			OwnedBy:       "ollama",
+			OwnedBy:       s.opts.Backend.Name(),
 			Size:          m.Size,
 			ParameterSize: m.Details.ParameterSize,
 			Quantization:  m.Details.Quantization,
@@ -592,7 +592,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vectors, err := s.opts.Ollama.Embed(r.Context(), req.Model, req.Input)
+	vectors, err := s.opts.Backend.Embed(r.Context(), req.Model, req.Input)
 	if err != nil {
 		s.writeUpstreamError(w, r, err)
 		return
@@ -645,7 +645,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 //
 // Cancelling the request context is how a client stops a generation — esc in
 // alpaca's own TUI does exactly that — and the upstream call then fails with
-// that context's error. That is the client's decision, not an Ollama failure:
+// that context's error. That is the client's decision, not a backend failure:
 // it does not belong in the log as an error, and there is nobody left to read
 // an error body.
 func (s *Server) clientGone(r *http.Request) bool {
@@ -656,23 +656,32 @@ func (s *Server) clientGone(r *http.Request) bool {
 	return true
 }
 
-// writeUpstreamError translates an Ollama failure into a client-facing one,
-// preserving a 404 for an unknown model so clients can react to it specifically.
-// A failure that is only the client hanging up is not reported at all.
+// writeUpstreamError translates a backend failure into a client-facing one,
+// preserving a 404 for an unknown model so clients can react to it
+// specifically. A failure that is only the client hanging up is not reported
+// at all.
 func (s *Server) writeUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	if s.clientGone(r) {
 		return
 	}
-	var apiErr *ollama.APIError
-	if errors.As(err, &apiErr) {
-		status := apiErr.Status
+	code := "engine"
+	if s.opts.Backend.Name() == "ollama" {
+		code = "ollama"
+	}
+	var coded statusCoder
+	if errors.As(err, &coded) {
+		status := coded.StatusCode()
 		if status < 400 || status > 599 {
 			status = http.StatusBadGateway
 		}
-		writeError(w, status, apiErr.Message, "ollama_error")
+		writeError(w, status, coded.ClientMessage(), code+"_error")
 		return
 	}
-	s.log.Error("upstream ollama call failed", "error", err)
-	writeError(w, http.StatusBadGateway,
-		"could not reach the ollama daemon: "+err.Error(), "ollama_unreachable")
+	s.log.Error("backend call failed", "backend", s.opts.Backend.Name(), "error", err)
+	if code == "ollama" {
+		writeError(w, http.StatusBadGateway,
+			"could not reach the ollama daemon: "+err.Error(), "ollama_unreachable")
+		return
+	}
+	writeError(w, http.StatusBadGateway, err.Error(), "engine_failed")
 }

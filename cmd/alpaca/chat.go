@@ -21,8 +21,8 @@ func runChat(args []string) error {
 		fmt.Fprint(fs.Output(), strings.TrimLeft(`
 alpaca chat — open the chat interface
 
-  --local              talk to the ollama daemon on this machine
-  --ollama URL         daemon address for --local (default http://127.0.0.1:11434)
+  --local              use the models on this machine
+  --ollama URL         use an Ollama daemon's models instead of alpaca's engine
   --demo               open the interface with no server, using canned replies
   --profile NAME       which linked server to use (default: the default one)
   --model NAME         start with this model
@@ -32,8 +32,9 @@ alpaca chat — open the chat interface
   --tls                force TLS even on the local network
   --no-discovery       skip the mDNS scan
 
-With nothing linked, chat uses the local daemon on its own. --local forces
-that even when a remote server is the default.
+With nothing linked, chat uses the models on this machine. --local forces
+that even when a remote server is the default. Inside, /install fetches
+a model and /remove deletes one, on whichever machine you are chatting with.
 
 `, "\n"))
 	}
@@ -63,8 +64,8 @@ that even when a remote server is the default.
 	if err != nil {
 		return err
 	}
-	// The daemon check happens out here, before the interface takes the
-	// screen, so a missing ollama is a message you can read rather than a
+	// The engine check happens out here, before the interface takes the
+	// screen, so a missing engine is a message you can read rather than a
 	// flash behind the opening.
 	if err := target.prepare(*ollamaURL); err != nil {
 		return err
@@ -73,7 +74,7 @@ that even when a remote server is the default.
 	// Connecting happens inside the interface, behind the opening animation:
 	// racing routes and waiting on an mDNS scan is the slow part of a cold
 	// start, and a blank terminal for those seconds reads as a hang. A local
-	// daemon is already known to be up; what remains is the in-process gateway.
+	// engine is already known to be there; what remains is the in-process gateway.
 	var gate localGate
 	defer gate.Close()
 	connect := func(ctx context.Context) (*client.Client, error) {

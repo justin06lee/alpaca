@@ -23,6 +23,8 @@ import (
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/connect"
 	"github.com/justin06lee/alpaca/internal/discovery"
+	"github.com/justin06lee/alpaca/internal/engine"
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/netx"
 	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/portmap"
@@ -39,11 +41,16 @@ func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), strings.TrimLeft(`
-alpaca serve — expose the local ollama daemon as a networked API
+alpaca serve — publish the models on this machine as a networked API
 
   --port N          port to listen on (default 8080; 0 picks a free one)
   --bind ADDR       address to bind (default: all interfaces, IPv4 and IPv6)
-  --ollama URL      ollama daemon address (default http://127.0.0.1:11434)
+  --ctx N           context window per model, in tokens (default 8192, or
+                    less if the model's own is smaller)
+  --keep-alive DUR  how long an idle model stays loaded (default 5m; -1s
+                    keeps it loaded until serve stops)
+  --ollama URL      serve an Ollama daemon's models instead of running them
+                    with alpaca's own engine
   --name NAME       friendly name shown to clients (default: this hostname)
   --model NAME      default model: listed first, so new chats start on it
                     (persisted; pass --model "" to clear)
@@ -71,6 +78,8 @@ alpaca serve — expose the local ollama daemon as a networked API
 	// this command goes on to advertise.
 	bind := fs.String("bind", "", "")
 	ollamaURL := fs.String("ollama", "", "")
+	ctxSize := fs.Int("ctx", 0, "")
+	keepAlive := fs.Duration("keep-alive", 0, "")
 	name := fs.String("name", "", "")
 	// The empty default means "leave the persisted choice alone", so clearing
 	// needs an explicit --model "" — detected via fs.Visit below.
@@ -136,27 +145,21 @@ alpaca serve — expose the local ollama daemon as a networked API
 		fmt.Fprintln(os.Stderr, "issued a new API key — every previously linked client must re-link")
 	}
 
-	// --- ollama -----------------------------------------------------------
+	// --- models -----------------------------------------------------------
 
-	daemon, err := ollama.New(*ollamaURL)
+	backend, backendVersion, closeBackend, err := serveBackend(*ollamaURL, *ctxSize, *keepAlive, fs, log)
 	if err != nil {
 		return err
 	}
-
-	probeCtx, cancelProbe := context.WithTimeout(context.Background(), 5*time.Second)
-	daemonVersion, err := daemon.Version(probeCtx)
-	cancelProbe()
-	if err != nil {
-		return client.UnreachableOllama(daemon.BaseURL(), err)
-	}
+	defer closeBackend()
 
 	modelCtx, cancelModels := context.WithTimeout(context.Background(), 10*time.Second)
-	models, err := daemon.Models(modelCtx)
+	models, err := backend.Models(modelCtx)
 	cancelModels()
 	if err != nil {
-		return fmt.Errorf("connected to ollama but could not list models: %w", err)
+		return fmt.Errorf("could not list models: %w", err)
 	}
-	warnNoModels(models)
+	warnNoModels(models, *ollamaURL != "")
 
 	// --- search -----------------------------------------------------------
 
@@ -222,7 +225,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 	defer sniffer.Close()
 
 	gateway := server.New(server.Options{
-		Ollama:        daemon,
+		Backend:       backend,
 		APIKey:        identity.APIKey,
 		ID:            identity.ID,
 		Name:          identity.Name,
@@ -266,7 +269,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 		defer advertisement.Close()
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	var mapping *portmap.Mapping
@@ -332,7 +335,7 @@ alpaca serve — expose the local ollama daemon as a networked API
 		port:          boundPort,
 		models:        len(models),
 		firstModel:    firstModelName(models),
-		daemonVersion: daemonVersion,
+		backend:       backend.Name() + " " + backendVersion,
 		trusted:       trustedEndpoints,
 		public:        public,
 		publicKind:    publicKind,
@@ -370,6 +373,63 @@ alpaca serve — expose the local ollama daemon as a networked API
 		log.Warn("gave up waiting for the router to release the port forward")
 	}
 	return stopped
+}
+
+// serveBackend picks what runs the models: an Ollama daemon when --ollama is
+// given, and alpaca's own engine otherwise. The flags that only mean
+// something to the engine are refused alongside --ollama rather than quietly
+// ignored.
+func serveBackend(ollamaURL string, ctxSize int, keepAlive time.Duration, fs *flag.FlagSet, log *slog.Logger) (server.Backend, string, func(), error) {
+	if ollamaURL != "" {
+		var engineOnly []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "ctx" || f.Name == "keep-alive" {
+				engineOnly = append(engineOnly, "--"+f.Name)
+			}
+		})
+		if len(engineOnly) > 0 {
+			return nil, "", nil, fmt.Errorf("%s only apply to alpaca's own engine; Ollama sets these itself", strings.Join(engineOnly, " and "))
+		}
+		daemon, err := ollama.New(ollamaURL)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		version, err := daemon.Version(probeCtx)
+		cancel()
+		if err != nil {
+			return nil, "", nil, client.UnreachableOllama(daemon.BaseURL(), err)
+		}
+		return daemon, version, func() {}, nil
+	}
+
+	binary, _, err := engine.Locate()
+	if err != nil {
+		return nil, "", nil, err
+	}
+	store, err := models.OpenDefault()
+	if err != nil {
+		return nil, "", nil, err
+	}
+	opts := engineOptions(binary, store, log)
+	if ctxSize < 0 {
+		return nil, "", nil, fmt.Errorf("--ctx must be positive")
+	}
+	if ctxSize > 0 {
+		opts.Context = ctxSize
+	}
+	if keepAlive != 0 {
+		opts.KeepAlive = keepAlive
+		if keepAlive > 0 && keepAlive < time.Second {
+			opts.KeepAlive = time.Second
+		}
+	}
+	mgr := engine.New(opts)
+	version, err := mgr.Version(context.Background())
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("the engine at %s does not run: %w", binary, err)
+	}
+	return mgr, version, mgr.Close, nil
 }
 
 // waitForRelease blocks until done closes, and reports false if limit passes
@@ -506,7 +566,7 @@ type bannerInfo struct {
 	port          int
 	models        int
 	firstModel    string
-	daemonVersion string
+	backend       string
 	trusted       []string
 	public        string
 	publicKind    string
@@ -550,7 +610,7 @@ func printBanner(info bannerInfo) {
 		}
 	}
 	fmt.Fprintf(out, "  %s  %s %s\n", title.Render("alpaca"), summary,
-		muted.Render(fmt.Sprintf("· ollama %s · port %d", info.daemonVersion, info.port)))
+		muted.Render(fmt.Sprintf("· %s · port %d", info.backend, info.port)))
 	fmt.Fprintln(out)
 
 	// Routes, laid out as a table whose columns fit the widest entry — IPv6

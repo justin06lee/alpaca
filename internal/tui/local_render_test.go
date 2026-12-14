@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
+	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/session"
 )
 
@@ -27,9 +28,13 @@ func TestLocalChatHeaderSaysLocal(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
+	daemon, err := ollama.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c, stop, err := client.NewLocal(context.Background(), client.LocalOptions{
-		OllamaURL: srv.URL,
-		Profile:   &config.Profile{ID: "local", Name: "local", Local: true},
+		Backend: daemon,
+		Profile: &config.Profile{ID: "local", Name: "local", Local: true},
 	})
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)

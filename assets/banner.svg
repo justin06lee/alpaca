@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 360" role="img" aria-label="One machine runs ollama and streams tokens to client terminals over lan, tailnet, and tls">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 360" role="img" aria-label="One machine runs the model and streams tokens to client terminals over lan, tailnet, and tls">
   <style>
     @media (prefers-reduced-motion: no-preference) {
       .tok { animation: flow 4s linear infinite }
@@ -123,5 +123,5 @@
   <text x="530" y="74" text-anchor="middle" font-family="ui-monospace,'SF Mono',Menlo,Monaco,monospace" font-size="15" letter-spacing="2" fill="#62626B">lan</text>
   <text x="530" y="174" text-anchor="middle" font-family="ui-monospace,'SF Mono',Menlo,Monaco,monospace" font-size="15" letter-spacing="2" fill="#62626B">tailnet</text>
   <text x="530" y="274" text-anchor="middle" font-family="ui-monospace,'SF Mono',Menlo,Monaco,monospace" font-size="15" letter-spacing="2" fill="#62626B">tls</text>
-  <text x="180" y="320" text-anchor="middle" font-family="ui-monospace,'SF Mono',Menlo,Monaco,monospace" font-size="15" letter-spacing="2" fill="#62626B">alpaca serve · ollama</text>
+  <text x="180" y="320" text-anchor="middle" font-family="ui-monospace,'SF Mono',Menlo,Monaco,monospace" font-size="15" letter-spacing="2" fill="#62626B">alpaca · llama.cpp</text>
 </svg>

@@ -67,7 +67,7 @@ type Route struct {
 func (r Route) Describe() string {
 	switch r.Source {
 	case SourceLocal:
-		return "local ollama"
+		return "this machine"
 	case SourceDemo:
 		return "offline demo"
 	}

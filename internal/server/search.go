@@ -133,9 +133,10 @@ func (s *Server) resolveToolCalls(ctx context.Context, req *ollama.ChatRequest, 
 	for _, call := range calls {
 		content, round := s.runSearchCall(ctx, call)
 		req.Messages = append(req.Messages, ollama.Message{
-			Role:     "tool",
-			Content:  content,
-			ToolName: call.Function.Name,
+			Role:       "tool",
+			Content:    content,
+			ToolName:   call.Function.Name,
+			ToolCallID: call.ID,
 		})
 		rounds = append(rounds, round)
 	}

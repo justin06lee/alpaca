@@ -68,6 +68,12 @@ func (m *Model) runSlash(line string) tea.Cmd {
 		}
 		return m.openGraph()
 
+	case "install", "pull":
+		return m.startInstall(rest)
+
+	case "remove", "rm", "uninstall":
+		return m.startRemove(rest)
+
 	case "stats", "info":
 		return m.stats()
 

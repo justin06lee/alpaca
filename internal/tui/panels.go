@@ -141,8 +141,8 @@ func helpContent() string {
 	b.WriteString("\n\n")
 	for _, row := range [][2]string{
 		{"/model [name]", "switch model, or open the picker"},
-		{"/new", "start a new chat"},
-		{"/sessions", "browse saved chats"},
+		{"/install · /remove", "add a model (llama3.2, hf:owner/repo, a URL) · delete one"},
+		{"/new · /sessions", "start a new chat · browse saved chats"},
 		{"/system <text>", "system prompt, remembered per server (empty clears)"},
 		{"/retry", "regenerate the last reply"},
 		{"/copy", "copy the last reply to the clipboard"},

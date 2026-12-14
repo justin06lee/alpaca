@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
+	"github.com/justin06lee/alpaca/internal/engine"
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
 )
 
@@ -17,23 +21,24 @@ import (
 // for a real server are 12 hex characters, so this cannot collide with one.
 const localProfileID = "local"
 
-// wantsLocal reports whether the flags ask for the daemon on this machine.
-// A bare --ollama URL is that request: there is nothing else it could mean.
+// wantsLocal reports whether the flags ask for the models on this machine.
+// A bare --ollama URL is that request too: there is nothing else it could
+// mean.
 func wantsLocal(local bool, ollamaURL string) bool {
 	return local || ollamaURL != ""
 }
 
 // rejectLocalMix reports flags that only make sense for a linked server when
-// the invocation is aimed at the local daemon.
+// the invocation is aimed at this machine.
 func rejectLocalMix(wantLocal bool, profile, endpoint string, forceTLS, noDiscovery bool) error {
 	if !wantLocal {
 		return nil
 	}
 	switch {
 	case profile != "":
-		return errors.New("--local uses the ollama daemon on this machine; --profile selects a linked server — pass one of them")
+		return errors.New("--local uses the models on this machine; --profile selects a linked server — pass one of them")
 	case endpoint != "" || forceTLS || noDiscovery:
-		return errors.New("--local uses the ollama daemon on this machine, so --endpoint, --tls, and --no-discovery do not apply")
+		return errors.New("--local uses the models on this machine, so --endpoint, --tls, and --no-discovery do not apply")
 	default:
 		return nil
 	}
@@ -46,15 +51,19 @@ type target struct {
 	local    bool
 	// implicit is a local target chosen because nothing is linked yet, rather
 	// than because the user passed --local. A failure then has to mention
-	// linking too, or it reads as "you must install ollama" to someone who
-	// was trying to reach another machine.
+	// linking too, or it reads as "you must install the engine" to someone
+	// who was trying to reach another machine.
 	implicit bool
+
+	// For a local target run by alpaca's engine, set by prepare.
+	engineBinary string
+	store        *models.Store
 }
 
-// resolveTarget decides between a linked server and the local daemon.
+// resolveTarget decides between a linked server and this machine.
 //
 // It does not touch the network. prepare does, and only for a local target,
-// so a remote chat never waits on a daemon this machine may not have.
+// so a remote chat never waits on an engine this machine may not have.
 func resolveTarget(profileName string, wantLocal bool) (*target, error) {
 	profiles, err := config.LoadProfiles()
 	if err != nil {
@@ -80,18 +89,30 @@ func resolveTarget(profileName string, wantLocal bool) (*target, error) {
 	return &target{profiles: profiles, profile: prof, local: prof.Local}, nil
 }
 
-// prepare confirms a local daemon is actually up and records the profile that
+// prepare confirms a local target can run models — the engine is installed,
+// or the Ollama daemon named by --ollama is up — and records the profile that
 // remembers which model was picked. A remote target is already complete.
 func (t *target) prepare(ollamaURL string) error {
 	if !t.local {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if _, _, err := client.ProbeOllama(ctx, ollamaURL); err != nil {
-		return explainLocal(err, t.implicit)
+	if ollamaURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, _, err := client.ProbeOllama(ctx, ollamaURL); err != nil {
+			return explainLocal(err, t.implicit)
+		}
+	} else {
+		binary, _, err := engine.Locate()
+		if err != nil {
+			return explainLocal(err, t.implicit)
+		}
+		store, err := models.OpenDefault()
+		if err != nil {
+			return err
+		}
+		t.engineBinary, t.store = binary, store
 	}
 
 	profiles, prof, err := ensureLocalProfile()
@@ -104,7 +125,8 @@ func (t *target) prepare(ollamaURL string) error {
 }
 
 // dial opens the connection. For a local target the gateway lives in this
-// process; stop shuts it down. For a linked server stop is a no-op.
+// process; stop shuts it down along with any model it loaded. For a linked
+// server stop is a no-op.
 func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opts client.Options) (*client.Client, func(), error) {
 	if !t.local {
 		c, err := client.Connect(ctx, t.profile, opts)
@@ -121,12 +143,18 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 	if def == "" && t.profile != nil {
 		def = t.profile.Model
 	}
-	c, stop, err := client.NewLocal(ctx, client.LocalOptions{
-		OllamaURL: ollamaURL,
-		Model:     def,
-		Version:   version,
-		Profile:   t.profile,
-	})
+	local := client.LocalOptions{Model: def, Version: version, Profile: t.profile}
+	if ollamaURL != "" {
+		daemon, err := ollama.New(ollamaURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		local.Backend = daemon
+	} else {
+		mgr := engine.New(engineOptions(t.engineBinary, t.store, nil))
+		local.Backend, local.Close = mgr, mgr.Close
+	}
+	c, stop, err := client.NewLocal(ctx, local)
 	if err != nil {
 		return nil, nil, explainLocal(err, t.implicit)
 	}
@@ -134,6 +162,26 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 		stop = func() {}
 	}
 	return c, stop, nil
+}
+
+// engineOptions configures the engine from the environment: ALPACA_CTX for
+// the context window, ALPACA_KEEP_ALIVE for how long an idle model stays
+// loaded, and ALPACA_GPU_LAYERS to limit GPU offload.
+func engineOptions(binary string, store *models.Store, log *slog.Logger) engine.Options {
+	opts := engine.Options{
+		Binary:    binary,
+		Store:     store,
+		Logger:    log,
+		UserAgent: "alpaca/" + buildVersion(),
+		GPULayers: os.Getenv("ALPACA_GPU_LAYERS"),
+	}
+	if n, err := strconv.Atoi(os.Getenv("ALPACA_CTX")); err == nil && n > 0 {
+		opts.Context = n
+	}
+	if d, err := time.ParseDuration(os.Getenv("ALPACA_KEEP_ALIVE")); err == nil {
+		opts.KeepAlive = d
+	}
+	return opts
 }
 
 // connectNow resolves, prepares, and dials. The one-shot commands use it; the
@@ -162,10 +210,16 @@ func explainLocal(err error, implicit bool) error {
 	return fmt.Errorf("%w\n\nNothing is linked yet either. To use a model on another machine, run `alpaca serve` there and `alpaca link` the connect string it prints", err)
 }
 
-func warnNoModels(models []ollama.Model) {
-	if len(models) == 0 {
-		fmt.Fprintln(os.Stderr, "warning: ollama has no models installed — run `ollama pull llama3.2` first")
+// warnNoModels says how to get a model when there are none.
+func warnNoModels(list []ollama.Model, viaOllama bool) {
+	if len(list) > 0 {
+		return
 	}
+	if viaOllama {
+		fmt.Fprintln(os.Stderr, "warning: ollama has no models installed — run `ollama pull llama3.2` first")
+		return
+	}
+	fmt.Fprintln(os.Stderr, "warning: no models installed — run `alpaca install llama3.2` first")
 }
 
 // preferLinkedDefault points the default at a server that was just linked when

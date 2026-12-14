@@ -127,6 +127,12 @@ func (m *Model) openModelPicker() tea.Cmd {
 		items = append(items, pickerItem{id: mod.ID, title: mod.ID, desc: strings.Join(meta, " · ")})
 	}
 
+	items = append(items, pickerItem{
+		id:    installRowID,
+		title: "+ install a model…",
+		desc:  "Ollama library, hf:owner/repo, a URL or a .gguf file",
+	})
+
 	m.pick = newPicker(pickerModel, "Choose a model", items)
 	m.mode = pickerModel
 	return nil
@@ -171,6 +177,9 @@ func (m *Model) choosePicked() tea.Cmd {
 
 	switch kind {
 	case pickerModel:
+		if item.id == installRowID {
+			return m.beginInstallPrompt()
+		}
 		if item.id == m.sess.Model {
 			return nil
 		}
@@ -320,6 +329,11 @@ func (m *Model) copyLastReply() tea.Cmd {
 // quit saves everything worth keeping, then exits.
 func (m *Model) quit() tea.Cmd {
 	m.quitting = true
+	// An install in flight stops with the interface; its partial download
+	// stays, and the next /install of the same model resumes it.
+	if m.installCancel != nil {
+		m.installCancel()
+	}
 	// The program is about to exit, so the channel close that would normally
 	// commit a reply in progress will never be seen. Commit it now: what the
 	// user watched arrive should be there when they come back.

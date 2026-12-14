@@ -39,7 +39,7 @@ func newGatewayWithDefault(t *testing.T, daemon http.HandlerFunc, defaultModel s
 	}
 
 	srv := New(Options{
-		Ollama:       client,
+		Backend:      client,
 		APIKey:       testKey,
 		ID:           "server-id",
 		Name:         "test-box",
@@ -153,7 +153,7 @@ func TestEmptyConfiguredKeyRefusesAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ollama.New: %v", err)
 	}
-	s := New(Options{Ollama: client, APIKey: "", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	s := New(Options{Backend: client, APIKey: "", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if s.keyMatches("") {
 		t.Error("empty presented key matched an empty configured key — server would be wide open")
 	}
@@ -439,7 +439,7 @@ func newLoggedGateway(t *testing.T, provider search.Provider, daemon http.Handle
 
 	logs := &logBuffer{}
 	srv := New(Options{
-		Ollama: client, APIKey: testKey, ID: "server-id", Name: "test-box", Version: "test",
+		Backend: client, APIKey: testKey, ID: "server-id", Name: "test-box", Version: "test",
 		Search: provider,
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -694,7 +694,7 @@ func TestGenuineUpstreamFailuresAreStillLogged(t *testing.T) {
 		}
 
 		log := logs.waitForRequestLog(t)
-		if !strings.Contains(log, "level=ERROR") || !strings.Contains(log, "upstream ollama call failed") {
+		if !strings.Contains(log, "level=ERROR") || !strings.Contains(log, "backend call failed") {
 			t.Errorf("the upstream failure was not logged as an error:\n%s", log)
 		}
 	})
@@ -1018,7 +1018,7 @@ func TestUnreachableDaemonReportsBadGateway(t *testing.T) {
 		t.Fatalf("ollama.New: %v", err)
 	}
 	srv := New(Options{
-		Ollama: client, APIKey: testKey,
+		Backend: client, APIKey: testKey,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	gateway := httptest.NewServer(srv.Handler())
@@ -1064,7 +1064,7 @@ func TestPanicRecoveryReports500(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ollama.New: %v", err)
 	}
-	s := New(Options{Ollama: client, APIKey: testKey,
+	s := New(Options{Backend: client, APIKey: testKey,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 
 	h := s.recoverPanics(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1088,7 +1088,7 @@ func TestPanicAfterResponseStartedDoesNotRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ollama.New: %v", err)
 	}
-	s := New(Options{Ollama: client, APIKey: testKey,
+	s := New(Options{Backend: client, APIKey: testKey,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 
 	h := s.recoverPanics(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
