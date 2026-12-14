@@ -154,12 +154,17 @@ func drawWordmark() []string {
 
 	// Cast a one-pixel shadow onto exterior cells whose up-left neighbour is a
 	// face pixel — i.e. the down-right silhouette edge. Counters stay clean.
+	//
+	// An inside corner whose diagonal is missing — the rounded joins of P's
+	// bowl and C's ends — has face pixels directly above and to the left but
+	// not up-left. The diagonal rule alone left those cells black, a notch in
+	// an otherwise continuous extrude, so they are shaded too.
 	for y := 0; y < g.h; y++ {
 		for x := 0; x < g.w; x++ {
 			if g.cells[y][x] != pxEmpty || !exterior[y][x] {
 				continue
 			}
-			if g.at(x-1, y-1) == pxText {
+			if g.at(x-1, y-1) == pxText || (g.at(x, y-1) == pxText && g.at(x-1, y) == pxText) {
 				g.set(x, y, pxDrop)
 			}
 		}

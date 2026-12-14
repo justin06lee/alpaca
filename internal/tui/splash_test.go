@@ -479,3 +479,56 @@ func TestPaletteCoversExactlyTheKeysTheArtUses(t *testing.T) {
 		}
 	}
 }
+
+// The extrude has no notches: every background cell outside the letters that
+// sits in an inside corner — a face pixel above it and another to its left —
+// is shadow. P's bowl and both ends of C used to leave such a cell black.
+// Enclosed counters (inside A and P) stay clean by design.
+func TestWordmarkShadowHasNoNotches(t *testing.T) {
+	var grid [][]rune
+	for _, r := range wordmark() {
+		grid = append(grid, []rune(r))
+	}
+	h, w := len(grid), len(grid[0])
+	at := func(x, y int) rune {
+		if y < 0 || y >= h || x < 0 || x >= w {
+			return pxEmpty
+		}
+		return grid[y][x]
+	}
+	// Background reachable from the border, through anything but a face.
+	outside := make([][]bool, h)
+	for y := range outside {
+		outside[y] = make([]bool, w)
+	}
+	var stack [][2]int
+	push := func(x, y int) {
+		if x >= 0 && y >= 0 && x < w && y < h && !outside[y][x] && grid[y][x] != pxText {
+			outside[y][x] = true
+			stack = append(stack, [2]int{x, y})
+		}
+	}
+	for x := 0; x < w; x++ {
+		push(x, 0)
+		push(x, h-1)
+	}
+	for y := 0; y < h; y++ {
+		push(0, y)
+		push(w-1, y)
+	}
+	for len(stack) > 0 {
+		c := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		push(c[0]+1, c[1])
+		push(c[0]-1, c[1])
+		push(c[0], c[1]+1)
+		push(c[0], c[1]-1)
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if at(x, y) == pxEmpty && outside[y][x] && at(x, y-1) == pxText && at(x-1, y) == pxText {
+				t.Errorf("notch in the shadow at column %d, row %d", x, y)
+			}
+		}
+	}
+}
