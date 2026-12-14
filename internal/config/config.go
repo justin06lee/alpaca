@@ -152,3 +152,13 @@ func DefaultName() string {
 	host = strings.TrimSuffix(host, ".lan")
 	return host
 }
+
+// LockFile takes an exclusive lock on path, blocking until it is free, and
+// returns the function that releases it. Other packages use it to serialise
+// work across alpaca processes, like two installs of the same model.
+func LockFile(path string) (func(), error) {
+	if err := ensureDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	return lockFile(path)
+}
