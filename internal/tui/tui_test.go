@@ -720,8 +720,11 @@ func TestModelPickerDescribesEachModel(t *testing.T) {
 
 	m.openModelPicker()
 
-	if m.mode != pickerModel || len(m.pick.items) != 2 {
-		t.Fatalf("picker did not open on the two models: mode %v, %d items", m.mode, len(m.pick.items))
+	if m.mode != pickerModel || len(m.pick.items) != 3 {
+		t.Fatalf("picker did not open on the two models and the install row: mode %v, %d items", m.mode, len(m.pick.items))
+	}
+	if m.pick.items[2].id != installRowID {
+		t.Errorf("last row = %+v, want the install row", m.pick.items[2])
 	}
 	if got, want := m.pick.items[0].desc, "3.2B · Q4_K_M · 2.0 GB · current"; got != want {
 		t.Errorf("desc = %q, want %q", got, want)

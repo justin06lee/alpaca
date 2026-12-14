@@ -53,9 +53,13 @@ type Model struct {
 	// happens as the status bar is going away, so it is kept for Err.
 	exitSaveErr error
 	client      *client.Client
-	store       *session.Store
-	profiles    *config.Profiles
-	profileName string
+	// installing is the model an install is fetching, while one runs;
+	// installCancel stops it.
+	installing    string
+	installCancel func()
+	store         *session.Store
+	profiles      *config.Profiles
+	profileName   string
 
 	sess *session.Session
 	// convEpoch counts the conversations this run has had on screen: it moves
@@ -252,7 +256,7 @@ func (m *Model) splashTagline() string {
 	case client.SourceDemo:
 		return "offline demo · canned replies, no network"
 	case client.SourceLocal:
-		return "local ollama"
+		return "this machine"
 	default:
 		return m.profileName + " · " + m.client.Route().Endpoint
 	}
@@ -275,6 +279,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case searchDoneMsg:
 		return m, m.applySearch(msg)
+
+	case installProgressMsg:
+		return m, m.handleInstallProgress(msg)
+
+	case installDoneMsg:
+		return m, m.handleInstallDone(msg)
+
+	case removeDoneMsg:
+		return m, m.handleRemoveDone(msg)
 
 	case graphSumMsg:
 		return m, m.handleGraphSum(msg)
@@ -451,7 +464,7 @@ func (m *Model) handleModels(msg modelsMsg) tea.Cmd {
 		m.refreshViewport(true)
 	}
 	if len(m.models) == 0 {
-		return m.setStatus("no models installed — run `ollama pull llama3.2` on the server", true)
+		return m.setStatus("no models installed — /install llama3.2 (or any hf:owner/repo, URL or .gguf)", true)
 	}
 	// The session can arrive with a model the server no longer has: the one
 	// remembered on the profile, --model, or a resumed chat's, deleted or
