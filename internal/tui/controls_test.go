@@ -148,3 +148,27 @@ func TestClickingAControlOpensItsChoices(t *testing.T) {
 		t.Fatalf("click elsewhere: menu %v, input focused %v", m.menu, m.input.Focused())
 	}
 }
+
+// A server without search that can install it offers to: the control says
+// so, and opening it starts the install rather than a menu.
+func TestTheSearchControlOffersTheInstall(t *testing.T) {
+	m := newTestModel(t)
+	m.splashDone = true
+	m.searchKnown, m.searchOnServer, m.searchInstallable = true, false, true
+	var search control
+	for _, c := range m.controls() {
+		if c.kind == ctlSearch {
+			search = c
+		}
+	}
+	if search.value != "not installed" {
+		t.Fatalf("search control = %+v", search)
+	}
+	m.openControlMenu(ctlSearch)
+	if m.menu != nil || m.status != "not connected yet" {
+		t.Errorf("opening it did not go to the install: menu %v, status %q", m.menu, m.status)
+	}
+	if !isSearchRef("search") || isSearchRef("llama3.2") {
+		t.Error("isSearchRef")
+	}
+}

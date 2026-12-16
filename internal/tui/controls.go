@@ -163,6 +163,11 @@ func (m *Model) controls() []control {
 	}
 	search := control{kind: ctlSearch, label: "search", value: "on"}
 	switch {
+	case m.installing == searchRef:
+		search = control{kind: ctlSearch, label: "search", value: "installing…", loud: true}
+	case m.searchKnown && !m.searchOnServer && m.searchInstallable:
+		// Opening it installs it.
+		search = control{kind: ctlSearch, label: "search", value: "not installed", off: true}
 	case m.searchKnown && !m.searchOnServer:
 		search = control{kind: ctlSearch, value: "no web search", off: true}
 	case !m.searchAllowed():
@@ -413,7 +418,11 @@ func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
 		m.menu = menu
 	case ctlSearch:
 		if m.searchKnown && !m.searchOnServer {
-			return m.setStatus("this server has no web search", true)
+			m.leaveControls()
+			if m.searchInstallable {
+				return m.startSearchInstall()
+			}
+			return m.setStatus("this server has no web search, and cannot install it itself", true)
 		}
 		menu := &controlMenu{kind: kind, items: []string{"on", "off"}, labels: []string{"on", "off"}, current: "on"}
 		if !m.searchAllowed() {
@@ -506,8 +515,9 @@ func (m *Model) clickControls(x, y int) (tea.Cmd, bool) {
 
 // infoMsg reports what the server can do.
 type infoMsg struct {
-	search bool
-	ok     bool
+	search      bool
+	installable bool
+	ok          bool
 }
 
 func loadInfo(c *client.Client) tea.Cmd {
@@ -518,6 +528,6 @@ func loadInfo(c *client.Client) tea.Cmd {
 		if err != nil {
 			return infoMsg{}
 		}
-		return infoMsg{search: info.Search.Enabled, ok: true}
+		return infoMsg{search: info.Search.Enabled, installable: info.Search.Installable, ok: true}
 	}
 }
