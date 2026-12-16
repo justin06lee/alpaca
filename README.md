@@ -5,7 +5,7 @@
 # alpaca
 
 **Run open-weight models yourself and reach them from every machine you own.**<br>
-*One binary installs the weights, runs them, and serves an OpenAI-compatible API — fully local.*
+*One binary installs the weights, runs them, serves an OpenAI-compatible API, and codes with you in any folder — fully local.*
 
 </div>
 
@@ -39,6 +39,10 @@ On the machine with the models, chat:
 ```sh
 alpaca chat
 ```
+
+Run it inside a project and the model works there: it reads and searches the
+files, edits them and runs commands, asking you first before anything changes
+(see [Working in a folder](#working-in-a-folder)).
 
 With nothing linked yet, that runs the models on this machine. `--local` forces
 the same thing even when a remote server is already the default.
@@ -350,6 +354,42 @@ whether the engine separates it or the model writes it inline in a
 `<think>…</think>` block at the head of its reply — so it is not shown, not
 saved with the chat, and not sent back to the model on later turns.
 
+## Working in a folder
+
+`alpaca chat` works in the folder you start it in. The model gets six tools:
+
+| Tool | What it does | Asks first |
+| --- | --- | --- |
+| `read_file` | Reads a file with line numbers, a page at a time | Only outside the folder |
+| `list_files` | Lists the files, the way git sees them when it is a repository | Only outside the folder |
+| `search_files` | Finds a regular expression across the files | Only outside the folder |
+| `write_file` | Creates a file or replaces its content | Always |
+| `edit_file` | Replaces exact text in a file; refuses text that is missing or ambiguous | Always |
+| `run_command` | Runs a shell command in the folder, with a timeout | Always |
+
+Each call shows in the transcript as it happens — `● edit main.go  +3 −1`,
+with the diff under it, or a command's last lines of output. A write, an edit
+or a command waits in the composer's place first, with what it will change:
+`y` runs it, `a` runs it and every later one of its kind in this chat, `n`
+declines it and hands the turn back to you. `esc` stops a command that is
+running. The model carries on after each step until it has an answer.
+
+The tools run where the chat runs: when the model lives on another machine,
+the files it works on are still this machine's, and nothing but the
+conversation crosses the network. The model is told the folder, the system,
+the git branch and what sits at the top of the project, and reads the
+project's `AGENTS.md` (or `CLAUDE.md`) when there is one.
+
+A model needs tool support to use any of this — most recent instruction-tuned
+ones have it, and the chat says so when one does not. `alpaca chat --no-tools`
+turns it off: the model only talks.
+
+The gateway speaks standard OpenAI tool calling, so any OpenAI client can
+bring its own tools: `tools` in the request reach the model, and calls to
+them come back as `tool_calls` with `finish_reason: "tool_calls"`. The
+server's own web search still runs on the server; `"web_search": false`
+keeps it out while leaving the client's tools in.
+
 ## The chat interface
 
 The composer's foot holds three controls: the model, how hard a reasoning
@@ -364,10 +404,11 @@ thinking off for any model with a thinking switch.
 | --- | --- |
 | `enter` | Send |
 | `ctrl+j` | Newline (see [shift+enter](#shiftenter) below) |
-| `esc` | Stop generating, or clear the composer |
+| `esc` | Stop generating or a running command, or clear the composer |
 | `ctrl+p` | Switch model — a popup over the chat |
 | `ctrl+t` | Cycle thinking effort: auto, off, low, medium, high |
 | `shift+tab` | Turn the model's web search on or off |
+| `y` / `a` / `n` | Allow a write, edit or command · always in this chat · decline |
 | `↓` from the last line | Step onto the model, effort and web-search controls |
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
@@ -492,7 +533,8 @@ alpaca install <model>        install a model (see Models), and the engine with 
 alpaca install engine         install llama.cpp, the engine that runs models
 alpaca install --from-ollama  link every model Ollama has on this machine
 alpaca remove <model>         uninstall a model
-alpaca chat                   open the chat interface
+alpaca chat                   open the chat interface, working in this folder
+alpaca chat --no-tools        same, but the model only talks
 alpaca chat --local           chat with the models on this machine
 alpaca chat --demo            open it with no server, using canned replies
 alpaca serve                  start the API and print a connect string
