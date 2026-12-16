@@ -222,3 +222,37 @@ func TestSystemPromptNamesTheProjectAndItsNotes(t *testing.T) {
 		t.Errorf("%d tools", len(Tools()))
 	}
 }
+
+func TestModesDecideWhatAsks(t *testing.T) {
+	w := workspace(t, map[string]string{"a.txt": "x\n"})
+	outside := filepath.Join(t.TempDir(), "b.txt")
+	plans := map[string]Plan{
+		"read":          w.Plan(call(ToolRead, map[string]any{"path": "a.txt"})),
+		"read outside":  w.Plan(call(ToolRead, map[string]any{"path": outside})),
+		"edit":          w.Plan(call(ToolEdit, map[string]any{"path": "a.txt", "old_string": "x", "new_string": "y"})),
+		"write outside": w.Plan(call(ToolWrite, map[string]any{"path": outside, "content": "y"})),
+		"run":           w.Plan(call(ToolRun, map[string]any{"command": "ls"})),
+		"broken":        w.Plan(call(ToolRead, map[string]any{})),
+	}
+	want := map[Mode]map[string]bool{
+		AskAll:   {"read": true, "read outside": true, "edit": true, "write outside": true, "run": true},
+		Ask:      {"read outside": true, "edit": true, "write outside": true, "run": true},
+		AutoEdit: {"read outside": true, "write outside": true, "run": true},
+		Yolo:     {},
+	}
+	for mode, asks := range want {
+		for name, p := range plans {
+			if got := mode.Asks(p); got != asks[name] {
+				t.Errorf("%s: %s asks = %v, want %v", mode, name, got, asks[name])
+			}
+		}
+	}
+	for in, m := range map[string]Mode{"yolo": Yolo, "auto edits": AutoEdit, "ask_all": AskAll, "": Ask, "bypass": Yolo} {
+		if got, err := ParseMode(in); err != nil || got != m {
+			t.Errorf("ParseMode(%q) = %v, %v", in, got, err)
+		}
+	}
+	if _, err := ParseMode("maybe"); err == nil {
+		t.Error("an unknown mode was accepted")
+	}
+}
