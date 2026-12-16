@@ -88,7 +88,7 @@ func (w *Workspace) runRead(p Plan) Result {
 	if shown < len(lines) {
 		fmt.Fprintf(&b, "(lines %d–%d of %d; read again with offset %d for more)\n", offset, shown, len(lines), shown+1)
 	}
-	summary := fmt.Sprintf("%d lines", len(lines))
+	summary := plural(len(lines), "line")
 	if offset > 1 || shown < len(lines) {
 		summary = fmt.Sprintf("lines %d–%d of %d", offset, shown, len(lines))
 	}
@@ -125,7 +125,10 @@ func (w *Workspace) planList(p *Plan) {
 	p.path, inside = w.resolve(dir)
 	p.Ask = !inside
 	pattern, _ := p.str("pattern")
-	p.Title = "list " + w.rel(p.path)
+	p.Title = "list files"
+	if p.path != w.Root {
+		p.Title += " in " + w.rel(p.path)
+	}
 	if pattern != "" {
 		p.Title += " " + pattern
 	}

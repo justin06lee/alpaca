@@ -143,6 +143,48 @@ type Result struct {
 	Failed bool
 }
 
+// Name is the tool the call is for.
+func (p Plan) Name() string { return p.call.Function.Name }
+
+// CallID is the id the call's result answers to.
+func (p Plan) CallID() string { return p.call.ID }
+
+// Describe is a call's title without touching the disk, for drawing turns
+// already taken.
+func Describe(call client.ToolCall) string {
+	var args map[string]any
+	_ = json.Unmarshal([]byte(argsText(call.Function.Arguments)), &args)
+	arg := func(k string) string { v, _ := args[k].(string); return v }
+	switch call.Function.Name {
+	case ToolRead:
+		return "read " + arg("path")
+	case ToolList:
+		title := "list files"
+		if p := arg("path"); strings.TrimSpace(p) != "" && p != "." {
+			title += " in " + p
+		}
+		if p := arg("pattern"); p != "" {
+			title += " " + p
+		}
+		return title
+	case ToolSearch:
+		title := "search " + arg("pattern")
+		if p := arg("path"); p != "" && p != "." {
+			title += " in " + p
+		}
+		return title
+	case ToolWrite:
+		return "write " + arg("path")
+	case ToolEdit:
+		return "edit " + arg("path")
+	case ToolRun:
+		return "run " + firstLine(arg("command"))
+	case "":
+		return "tool"
+	}
+	return call.Function.Name
+}
+
 // Plan works out what a call would do.
 func (w *Workspace) Plan(call client.ToolCall) Plan {
 	p := Plan{call: call, Title: call.Function.Name}
