@@ -27,6 +27,10 @@ func (m *Model) send() tea.Cmd {
 	if m.sess.Model == "" {
 		return m.setStatus("no model selected yet — press ctrl+p to choose one", true)
 	}
+	if m.busy() {
+		return nil
+	}
+	m.agentRounds = 0
 
 	// The composer only makes its journey once: on the message that turns an
 	// empty screen into a conversation. A branch of the first message is not
@@ -78,8 +82,10 @@ func (m *Model) composeOutgoing(text string) string {
 // the model and system prompt since those are usually still what the user wants.
 func (m *Model) newSession() tea.Cmd {
 	// A reply still arriving belongs to the chat being archived; it is
-	// committed there before the session is swapped out from under it.
+	// committed there before the session is swapped out from under it, and
+	// a turn's unanswered tool calls are answered as stopped.
 	settleCmd := m.settleStream()
+	m.haltAgent()
 	saveCmd := m.persist()
 	// A chat that could not be written is not archived, it is about to be
 	// lost — so it stays on screen. Replacing it anyway left an error on the
@@ -208,6 +214,7 @@ func (m *Model) choosePicked() tea.Cmd {
 		// without this it kept generating and was committed to the one
 		// being opened.
 		settleCmd := m.settleStream()
+		m.haltAgent()
 		saveCmd := m.persist()
 		// As in newSession: a chat that could not be saved is not swapped
 		// away, since memory is the only place it still exists.
@@ -251,7 +258,7 @@ func (m *Model) deletePicked() tea.Cmd {
 
 // retry regenerates the last reply from the same prompt.
 func (m *Model) retry() tea.Cmd {
-	if m.streaming {
+	if m.busy() {
 		return m.setStatus("already generating", false)
 	}
 	if _, ok := m.sess.DropAfterLastUser(); !ok {
@@ -338,6 +345,7 @@ func (m *Model) quit() tea.Cmd {
 	// commit a reply in progress will never be seen. Commit it now: what the
 	// user watched arrive should be there when they come back.
 	m.settleStream()
+	m.haltAgent()
 	m.discardAttachments()
 	// The one save with no status bar left to report to. The quit goes ahead
 	// regardless — holding someone in a program they asked to leave is worse —

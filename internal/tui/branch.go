@@ -15,7 +15,7 @@ import (
 // editMessage begins an edit of sent prompt i: its text returns to the
 // composer, and the transcript stays intact until the edit is actually sent.
 func (m *Model) editMessage(i int) tea.Cmd {
-	if m.streaming {
+	if m.busy() {
 		return m.setStatus("wait for the reply to finish", true)
 	}
 	if i < 0 || i >= len(m.sess.Messages) || m.sess.Messages[i].Role != client.RoleUser {
@@ -38,7 +38,7 @@ func (m *Model) cancelEdit() tea.Cmd {
 // switchVariant swaps the conversation from message i onward for the sibling
 // branch delta steps away.
 func (m *Model) switchVariant(i, delta int) tea.Cmd {
-	if m.streaming {
+	if m.busy() {
 		return m.setStatus("wait for the reply to finish", true)
 	}
 	if !m.sess.SwitchVariant(i, delta) {

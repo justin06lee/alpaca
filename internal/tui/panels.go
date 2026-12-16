@@ -107,7 +107,7 @@ func helpContent() string {
 	for _, row := range [][2]string{
 		{"enter", "send the message"},
 		{"ctrl+j", "insert a newline (see README for shift+enter)"},
-		{"esc", "stop generating, or clear the composer"},
+		{"esc", "stop the reply or a command, or clear the text"},
 		{"ctrl+c", "quit"},
 		{"", ""},
 		{"ctrl+p · ctrl+t", "switch model · cycle thinking effort"},
@@ -124,8 +124,8 @@ func helpContent() string {
 		{"click a bubble", "read that message · e edits it · ←/→ its ✦ branches"},
 		{"drag to select", "highlight any text on screen; copies on release"},
 		{"", ""},
-		{"wheel · pgup/pgdn", "scroll the transcript"},
-		{"ctrl+u/ctrl+d", "scroll half a page"},
+		{"y · a · n", "allow a write, edit or command · always · no"},
+		{"wheel · pgup/pgdn", "scroll (ctrl+u/ctrl+d: half a page)"},
 		{"?", "toggle this help"},
 	} {
 		if row[0] == "" {

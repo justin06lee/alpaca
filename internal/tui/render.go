@@ -79,6 +79,13 @@ var (
 	// line, between muted labels.
 	styleControl = lipgloss.NewStyle().Foreground(colorText)
 
+	// A tool call in the transcript: an accent mark, what it did in the
+	// text colour, and a diff in green and red.
+	styleToolMark  = lipgloss.NewStyle().Foreground(colorAccent)
+	styleToolTitle = lipgloss.NewStyle().Foreground(colorText)
+	styleDiffAdd   = lipgloss.NewStyle().Foreground(lipgloss.Color("#9DBB86"))
+	styleDiffDel   = lipgloss.NewStyle().Foreground(colorError)
+
 	// The composer's frame, quiet until it has focus.
 
 	styleComposer = lipgloss.NewStyle().
@@ -205,7 +212,16 @@ func (m *Model) renderMessage(i int, msg client.Message) string {
 		return block
 
 	case client.RoleAssistant:
+		if strings.TrimSpace(msg.Content) == "" {
+			return "" // only tool calls; their turns draw them
+		}
+		if m.continuesTurn(i) {
+			return m.renderRichText(msg.Content)
+		}
 		return m.assistantBlock(m.renderRichText(msg.Content))
+
+	case client.RoleTool:
+		return m.renderToolTurn(i, msg)
 
 	case client.RoleSystem:
 		// Context injected mid-conversation (search results, for instance) is
@@ -215,6 +231,22 @@ func (m *Model) renderMessage(i int, msg client.Message) string {
 	default:
 		return styleMuted.Render(msg.Role + ": " + msg.Content)
 	}
+}
+
+// continuesTurn reports a reply that carries on after tool calls, which
+// goes on under the label its turn began with rather than a new one.
+func (m *Model) continuesTurn(i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch prev := m.sess.Messages[j]; {
+		case prev.Role == client.RoleTool:
+			return true
+		case prev.Role == client.RoleAssistant && strings.TrimSpace(prev.Content) == "":
+			continue
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // assistantBlock renders the model's side: left-aligned under a small rail, so
@@ -298,15 +330,26 @@ func (m *Model) conversation() string {
 		} else {
 			rendered = m.renderMessage(i, msg)
 		}
+		if rendered == "" {
+			continue
+		}
 		b.WriteString(rendered)
-		b.WriteString("\n\n")
+		b.WriteString(m.gapAfter(i))
 
 		rows := strings.Count(rendered, "\n") + 1
 		m.msgRanges = append(m.msgRanges, msgRange{start: line, end: line + rows - 1, msg: i})
-		line += rows + 1 // the blank row between messages
+		line += rows + strings.Count(m.gapAfter(i), "\n") - 1 // the blank row between messages
 	}
 
-	if m.streaming {
+	if m.streaming && m.continuesTurn(len(m.sess.Messages)) {
+		// Carrying on after tool calls: no second label, and nothing until
+		// the reply starts — the composer says the model is working.
+		if m.streamBuf != "" {
+			m.blockSeq = countCodeBlocks(m.sess.Messages)
+			b.WriteString(m.renderRichText(m.streamBuf))
+			b.WriteString("\n\n")
+		}
+	} else if m.streaming {
 		b.WriteString(styleModelLabel.Render("▌ " + m.sess.Model))
 		b.WriteString("\n")
 		for _, note := range m.streamNotes {
@@ -329,6 +372,22 @@ func (m *Model) conversation() string {
 	}
 
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// gapAfter is what separates message i from the next: one blank row, or
+// none between consecutive tool turns, which read as one list of steps.
+func (m *Model) gapAfter(i int) string {
+	if m.sess.Messages[i].Role == client.RoleTool {
+		next := i + 1
+		for next < len(m.sess.Messages) && m.sess.Messages[next].Role == client.RoleAssistant &&
+			strings.TrimSpace(m.sess.Messages[next].Content) == "" {
+			next++
+		}
+		if next < len(m.sess.Messages) && m.sess.Messages[next].Role == client.RoleTool {
+			return "\n"
+		}
+	}
+	return "\n\n"
 }
 
 // rebuildCache re-renders every message, used after a resize changes the wrap

@@ -75,10 +75,11 @@ func (s *Session) Append(msg client.Message) {
 	}
 }
 
-// LastAssistant returns the most recent assistant reply.
+// LastAssistant returns the most recent assistant reply that says
+// something: a turn that only called tools has nothing to copy.
 func (s *Session) LastAssistant() (client.Message, bool) {
 	for i := len(s.Messages) - 1; i >= 0; i-- {
-		if s.Messages[i].Role == client.RoleAssistant {
+		if s.Messages[i].Role == client.RoleAssistant && strings.TrimSpace(s.Messages[i].Content) != "" {
 			return s.Messages[i], true
 		}
 	}

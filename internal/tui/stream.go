@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 )
 
@@ -63,6 +64,10 @@ type (
 		err     error
 		// note describes work the gateway did mid-turn, such as a web search.
 		note string
+		// calls are the tools the reply asked for, complete.
+		calls []client.ToolCall
+		// noTools reports a model that cannot call tools.
+		noTools bool
 		// gen is the stream this event came from (see Model.streamGen).
 		gen int
 	}
@@ -149,11 +154,15 @@ func (m *Model) startStream() tea.Cmd {
 	events := make(chan streamEvent, streamBuffer)
 	m.events = events
 
+	m.streamCalls = nil
 	req := client.ChatRequest{
 		Model:    m.sess.Model,
-		Messages: m.sess.Wire(),
+		Messages: m.wire(),
 		Effort:   m.effort(),
 		NoSearch: !m.searchAllowed(),
+	}
+	if m.toolsOn() {
+		req.Tools = agent.Tools()
 	}
 	c := m.client
 
@@ -161,13 +170,13 @@ func (m *Model) startStream() tea.Cmd {
 		defer close(events)
 
 		err := c.Chat(ctx, req, func(ch client.Chunk) error {
-			if ch.Content == "" && ch.Usage == nil && ch.FinishReason == "" && ch.Event == "" {
+			if ch.Content == "" && ch.Usage == nil && ch.FinishReason == "" && ch.Event == "" && len(ch.ToolCalls) == 0 {
 				return nil
 			}
 			select {
 			case events <- streamEvent{
 				content: ch.Content, usage: ch.Usage, finish: ch.FinishReason,
-				note: describeEvent(ch),
+				note: describeEvent(ch), calls: ch.ToolCalls, noTools: ch.Event == "tools_unsupported",
 			}:
 			case <-ctx.Done():
 				return ctx.Err()
@@ -222,6 +231,8 @@ func describeEvent(ch client.Chunk) string {
 		return "searched the web — " + ch.Detail
 	case "search_failed":
 		return "web search failed — " + ch.Detail
+	case "tools_unsupported":
+		return ch.Detail + " cannot use tools, so it can only talk here — pick a model that can with ctrl+p"
 	default:
 		return ch.Event + " " + ch.Detail
 	}
@@ -241,6 +252,15 @@ func (m *Model) handleStreamEvent(ev streamEvent) tea.Cmd {
 	}
 	if ev.usage != nil {
 		m.lastUsage = ev.usage
+	}
+	if len(ev.calls) > 0 {
+		m.streamCalls = append(m.streamCalls, ev.calls...)
+	}
+	if ev.noTools {
+		if m.noTools == nil {
+			m.noTools = map[string]bool{}
+		}
+		m.noTools[m.sess.Model] = true
 	}
 	return waitForEvent(m.events, m.streamGen)
 }
@@ -272,14 +292,26 @@ func (m *Model) finishStream() tea.Cmd {
 	if !m.streaming {
 		return nil
 	}
+	calls := m.streamCalls
+	m.streamCalls = nil
 	text, stopped, err := m.endStream()
+	// Calls are only taken up from a reply that finished: one stopped or cut
+	// off may hold calls the model had not finished asking for.
+	if stopped || err != nil || m.work == nil {
+		calls = nil
+	}
+	calls = uniqueCalls(calls)
 
 	// Partial output is kept even when the stream failed or was interrupted:
 	// half an answer is usually still worth having, and silently discarding
 	// what the user watched appear is worse than showing it with a note.
-	if text != "" {
-		m.sess.Append(client.Message{Role: client.RoleAssistant, Content: text})
+	if text != "" || len(calls) > 0 {
+		m.sess.Append(client.Message{Role: client.RoleAssistant, Content: text, ToolCalls: calls})
 		m.cacheLast()
+	}
+	if len(calls) > 0 {
+		m.refreshViewport(true)
+		return tea.Batch(m.beginTools(calls), m.persist())
 	}
 
 	var cmd tea.Cmd

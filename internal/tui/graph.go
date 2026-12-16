@@ -117,6 +117,10 @@ func (m *Model) buildGraphRows() {
 		if label == "" {
 			label, isSum = excerpt(node.Msg.Content), false
 		}
+		if !summarizable(node.Msg) {
+			// A tool step is named by what it did; it is not summarized.
+			label, isSum = toolLabel(node.Msg), true
+		}
 		m.graphRows = append(m.graphRows, graphRow{
 			id:     id,
 			prefix: rowPrefix,
@@ -203,7 +207,7 @@ func (m *Model) startSummaries() tea.Cmd {
 func (m *Model) summarizeNext() tea.Cmd {
 	var target *session.Node
 	for _, row := range m.graphRows {
-		if node, ok := m.sess.Tree[row.id]; ok && node.Sum == "" {
+		if node, ok := m.sess.Tree[row.id]; ok && node.Sum == "" && summarizable(node.Msg) {
 			target = node
 			break
 		}
@@ -419,7 +423,7 @@ func (m *Model) graphJump() tea.Cmd {
 	if m.graphCur < 0 || m.graphCur >= len(m.graphRows) {
 		return nil
 	}
-	if m.streaming {
+	if m.busy() {
 		return m.setStatus("wait for the reply to finish", true)
 	}
 	row := m.graphRows[m.graphCur]
@@ -596,4 +600,25 @@ func (m *Model) setGraphModel(id string) tea.Cmd {
 		cmd = m.startSummaries()
 	}
 	return tea.Batch(cmd, m.setStatus("graphing model: "+id, false))
+}
+
+// summarizable reports a message with words of its own to summarize, as
+// opposed to a tool step.
+func summarizable(msg client.Message) bool {
+	return msg.Role != client.RoleTool && strings.TrimSpace(msg.Content) != ""
+}
+
+// toolLabel names a tool step on the map.
+func toolLabel(msg client.Message) string {
+	if msg.Role == client.RoleTool {
+		return "tool result"
+	}
+	names := make([]string, 0, len(msg.ToolCalls))
+	for _, c := range msg.ToolCalls {
+		names = append(names, c.Function.Name)
+	}
+	if len(names) == 0 {
+		return "(empty)"
+	}
+	return "calls " + strings.Join(names, ", ")
 }
