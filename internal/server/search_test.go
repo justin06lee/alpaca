@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/search"
 )
@@ -606,7 +607,7 @@ func TestSearchEndpointWhenDisabled(t *testing.T) {
 	}
 	var body errorBody
 	json.NewDecoder(resp.Body).Decode(&body)
-	if !strings.Contains(body.Error.Message, "--search") {
+	if !strings.Contains(body.Error.Message, "install search") {
 		t.Errorf("message = %q, want it to say how to enable search", body.Error.Message)
 	}
 }
@@ -892,5 +893,43 @@ func TestSearchLimitIsClamped(t *testing.T) {
 	}
 	if got := provider.lastLimit.Load(); got != maxSearchLimit {
 		t.Errorf("provider received limit %d, want it clamped to %d", got, maxSearchLimit)
+	}
+}
+
+// A server that can install search does so on request, streams the steps,
+// and has search on afterwards without a restart.
+func TestSearchInstallSwitchesSearchOn(t *testing.T) {
+	handler, _ := scriptedDaemon(t, answerTurn("x"))
+	upstream := httptest.NewServer(handler)
+	t.Cleanup(upstream.Close)
+	client, _ := ollama.New(upstream.URL)
+	provider := newStubSearch(search.Result{Title: "t", URL: "https://example.com", Snippet: "s"})
+	srv := New(Options{
+		Backend: client, APIKey: testKey, ID: "id", Name: "n", Version: "test",
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		SearchInstaller: func(ctx context.Context, progress func(models.Progress)) (search.Provider, error) {
+			progress(models.Progress{Status: "fetching Python"})
+			return provider, nil
+		},
+	})
+	gw := httptest.NewServer(srv.Handler())
+	t.Cleanup(gw.Close)
+
+	info := do(t, http.MethodGet, gw.URL+"/api/info", testKey, "")
+	raw, _ := io.ReadAll(info.Body)
+	info.Body.Close()
+	if !strings.Contains(string(raw), `"installable":true`) {
+		t.Fatalf("info does not offer the install: %s", raw)
+	}
+	resp := do(t, http.MethodPost, gw.URL+"/api/search/install", testKey, `{}`)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "fetching Python") || !strings.Contains(string(body), `"success"`) {
+		t.Fatalf("install stream = %s", body)
+	}
+	got := do(t, http.MethodPost, gw.URL+"/api/search", testKey, `{"query":"q"}`)
+	defer got.Body.Close()
+	if got.StatusCode != http.StatusOK {
+		t.Fatalf("search after install: %d", got.StatusCode)
 	}
 }

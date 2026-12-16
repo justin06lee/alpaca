@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/config"
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/search"
 	"github.com/justin06lee/alpaca/internal/server"
 )
 
@@ -33,6 +35,10 @@ type LocalOptions struct {
 	Model string
 	// Version is reported by /api/info.
 	Version string
+	// Search and SearchInstaller give the gateway web search, or the means
+	// to install it (see server.Options).
+	Search          search.Provider
+	SearchInstaller func(ctx context.Context, progress func(models.Progress)) (search.Provider, error)
 	// Profile is the persisted local profile, so model choices keep landing
 	// on the same entry. Its API key is ignored: the gateway mints an
 	// ephemeral one for this process and never writes it back, because the
@@ -115,12 +121,14 @@ func NewLocal(ctx context.Context, opts LocalOptions) (c *Client, stop func(), e
 	session.Local = true
 
 	gateway := server.New(server.Options{
-		Backend:      opts.Backend,
-		APIKey:       key,
-		ID:           session.ID,
-		Name:         session.Name,
-		DefaultModel: opts.Model,
-		Version:      opts.Version,
+		Backend:         opts.Backend,
+		APIKey:          key,
+		ID:              session.ID,
+		Name:            session.Name,
+		DefaultModel:    opts.Model,
+		Version:         opts.Version,
+		Search:          opts.Search,
+		SearchInstaller: opts.SearchInstaller,
 		// The TUI is the user interface. Gateway logs would paint over it,
 		// and a failed request already comes back as the reply the client shows.
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/search"
 )
@@ -21,8 +23,15 @@ const searchToolName = "web_search"
 // turn open indefinitely.
 const searchTimeout = 25 * time.Second
 
+// searchProvider is the web search in service, or nil.
+func (s *Server) searchProvider() search.Provider {
+	s.searchMu.RLock()
+	defer s.searchMu.RUnlock()
+	return s.search
+}
+
 // searchEnabled reports whether the gateway can run web searches.
-func (s *Server) searchEnabled() bool { return s.opts.Search != nil }
+func (s *Server) searchEnabled() bool { return s.searchProvider() != nil }
 
 // searchTool is the declaration handed to the model.
 //
@@ -102,7 +111,7 @@ func (s *Server) runSearchCall(ctx context.Context, call ollama.ToolCall) (strin
 	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
 
-	results, err := s.opts.Search.Search(searchCtx, query, limit)
+	results, err := s.searchProvider().Search(searchCtx, query, limit)
 	if err != nil {
 		// Judged on ctx, not searchCtx: a search that ran out its own timeout
 		// is a real failure, one abandoned with the request is not.
@@ -185,7 +194,7 @@ const (
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if !s.searchEnabled() {
 		writeError(w, http.StatusNotImplemented,
-			"web search is not enabled on this server — start it with `alpaca serve --search searxng --search-url ...`",
+			"web search is not installed on this server — `alpaca install search` there, or /install search in the chat",
 			"search_disabled")
 		return
 	}
@@ -214,7 +223,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
 
-	results, err := s.opts.Search.Search(ctx, req.Query, req.Limit)
+	provider := s.searchProvider()
+	results, err := provider.Search(ctx, req.Query, req.Limit)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error(), "search_failed")
 		return
@@ -222,7 +232,45 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query":    req.Query,
-		"provider": s.opts.Search.Name(),
+		"provider": provider.Name(),
 		"results":  results,
 	})
+}
+
+// handleSearchInstall installs web search on this machine and switches it on,
+// streaming progress the way /api/pull does.
+func (s *Server) handleSearchInstall(w http.ResponseWriter, r *http.Request) {
+	if s.searchEnabled() {
+		writeJSON(w, http.StatusOK, pullEvent{Progress: models.Progress{Status: "success", File: "web search is already on"}})
+		return
+	}
+	if s.opts.SearchInstaller == nil {
+		writeError(w, http.StatusNotImplemented,
+			"this server cannot install web search itself; start it with --search searxng --search-url URL", "not_supported")
+		return
+	}
+	ctrl := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	send := func(ev pullEvent) {
+		_ = enc.Encode(ev)
+		_ = ctrl.Flush()
+	}
+	provider, err := s.opts.SearchInstaller(r.Context(), func(p models.Progress) { send(pullEvent{Progress: p}) })
+	if err != nil {
+		if s.clientGone(r) {
+			return
+		}
+		s.log.Warn("web search install failed", "error", err)
+		send(pullEvent{Error: err.Error()})
+		return
+	}
+	s.searchMu.Lock()
+	s.search = provider
+	s.searchMu.Unlock()
+	s.log.Info("web search installed", "provider", provider.Name())
+	send(pullEvent{Progress: models.Progress{Status: "success", File: provider.Name()}})
 }
