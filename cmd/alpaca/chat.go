@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/session"
@@ -32,6 +33,10 @@ alpaca chat — open the chat interface, working in this folder
   --tls                force TLS even on the local network
   --no-discovery       skip the mDNS scan
   --no-tools           only talk: the model gets no access to this folder
+  --permissions MODE   how much the model may do before asking: ask-all,
+                       ask (the default), auto-edit or yolo; shift+tab
+                       changes it inside
+  --yolo               the same as --permissions yolo: nothing asks
 
 With nothing linked, chat uses the models on this machine. --local forces
 that even when a remote server is the default. Inside, /install fetches
@@ -53,12 +58,18 @@ runs a command. The files stay here even when the model runs elsewhere.
 	forceTLS := fs.Bool("tls", false, "")
 	noDiscovery := fs.Bool("no-discovery", false, "")
 	noTools := fs.Bool("no-tools", false, "")
+	permissions := fs.String("permissions", "", "")
+	yolo := fs.Bool("yolo", false, "")
 	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	mode, err := permissionMode(*permissions, *yolo)
+	if err != nil {
 		return err
 	}
 
 	if *demo {
-		return runDemoChat(*model, *noTools)
+		return runDemoChat(*model, *noTools, mode)
 	}
 
 	wantLocal := wantsLocal(*local, *ollamaURL)
@@ -110,7 +121,7 @@ runs a command. The files stay here even when the model runs elsewhere.
 	}
 
 	ui := tui.New(connect, store, target.profiles, target.profile.Name, sess)
-	if err := workHere(ui, *noTools); err != nil {
+	if err := workHere(ui, *noTools, mode); err != nil {
 		return err
 	}
 	// Mouse cell motion is what makes the wheel scroll the transcript and
@@ -162,7 +173,7 @@ func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 //
 // Sessions go to a throwaway directory rather than the real one: poking at a
 // demo should not leave fake conversations mixed in with genuine history.
-func runDemoChat(model string, noTools bool) error {
+func runDemoChat(model string, noTools bool, mode agent.Mode) error {
 	c, stop, err := client.NewDemo()
 	if err != nil {
 		return err
@@ -188,7 +199,7 @@ func runDemoChat(model string, noTools bool) error {
 
 	profiles := &config.Profiles{Entries: map[string]*config.Profile{}}
 	ui := tui.New(tui.Connected(c), store, profiles, "demo", sess)
-	if err := workHere(ui, noTools); err != nil {
+	if err := workHere(ui, noTools, mode); err != nil {
 		return err
 	}
 	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
@@ -198,7 +209,7 @@ func runDemoChat(model string, noTools bool) error {
 }
 
 // workHere gives the model the folder chat was started in.
-func workHere(ui *tui.Model, noTools bool) error {
+func workHere(ui *tui.Model, noTools bool, mode agent.Mode) error {
 	if noTools {
 		return nil
 	}
@@ -206,7 +217,19 @@ func workHere(ui *tui.Model, noTools bool) error {
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
+	ui.SetPermissions(mode)
 	return ui.WithWorkspace(dir)
+}
+
+// permissionMode reads --permissions and --yolo.
+func permissionMode(name string, yolo bool) (agent.Mode, error) {
+	if yolo {
+		if name != "" && name != string(agent.Yolo) {
+			return "", fmt.Errorf("--yolo and --permissions %s disagree; pick one", name)
+		}
+		return agent.Yolo, nil
+	}
+	return agent.ParseMode(name)
 }
 
 // demoSandbox points ALPACA_HOME at a throwaway directory so demo sessions

@@ -111,7 +111,7 @@ func helpContent() string {
 		{"ctrl+c", "quit"},
 		{"", ""},
 		{"ctrl+p · ctrl+t", "switch model · cycle thinking effort"},
-		{"shift+tab", "allow or stop web search"},
+		{"shift+tab", "permissions: ask all · ask · auto edits · yolo"},
 		{"↓ off the text", "onto those controls: ←/→ or h/l, enter, esc"},
 		{"ctrl+n · ctrl+s", "new chat · browse saved chats"},
 		{"ctrl+r", "regenerate the last reply"},

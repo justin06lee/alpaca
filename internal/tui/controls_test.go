@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/justin06lee/alpaca/internal/agent"
 )
 
 func TestControlKeysCycleAndToggle(t *testing.T) {
@@ -16,14 +17,19 @@ func TestControlKeysCycleAndToggle(t *testing.T) {
 	if m.effort() != "none" {
 		t.Errorf("ctrl+t: effort %q, want none (off)", m.effort())
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	if m.searchAllowed() {
-		t.Error("shift+tab did not turn web search off")
-	}
-	m.searchKnown, m.searchOnServer = true, false
+	// shift+tab cycles the permission modes, once there is a folder.
 	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	if !m.statusErr {
-		t.Error("toggling search on a server without it should say so")
+		t.Error("shift+tab without a folder to work in should say so")
+	}
+	if err := m.WithWorkspace(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []agent.Mode{agent.AutoEdit, agent.Yolo, agent.AskAll, agent.Ask} {
+		m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+		if m.permMode != want {
+			t.Fatalf("shift+tab: mode %s, want %s", m.permMode, want)
+		}
 	}
 }
 

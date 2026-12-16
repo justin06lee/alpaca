@@ -87,7 +87,9 @@ type Model struct {
 	agentGen    int
 	agentRounds int
 	allowed     map[string]bool
-	shown       map[uint64]shownTool
+	// permMode is how much the model may do before asking.
+	permMode agent.Mode
+	shown    map[uint64]shownTool
 
 	// installing is the model an install is fetching, while one runs;
 	// installCancel stops it.
@@ -261,6 +263,7 @@ func New(connect Connector, store *session.Store, profiles *config.Profiles, pro
 		editFrom:    -1,
 		copiedBlock: -1,
 		ctlFocus:    -1,
+		permMode:    agent.Ask,
 		ctlRow:      -1,
 	}
 }
