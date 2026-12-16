@@ -278,8 +278,9 @@ alpaca install search
 or, in a chat, open the **search** control at the composer's foot — it reads
 `not installed` until then — or type `/install search`. Either way the install
 happens on the machine serving the models (this one, chatting locally), the
-status bar shows its progress, and search is on the moment it finishes, with
-no restart.
+composer's top edge turns into a progress bar while it downloads — the status
+bar names each step — and search is on the moment it finishes, with no
+restart. Model installs (`/install llama3.2`) get the same bar.
 
 What it installs, all inside alpaca's config folder (`search/`, about 225 MB):
 a pinned [uv](https://docs.astral.sh/uv/), a Python of its own (whatever

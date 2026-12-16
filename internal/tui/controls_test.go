@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/justin06lee/alpaca/internal/agent"
 )
 
@@ -170,5 +172,41 @@ func TestTheSearchControlOffersTheInstall(t *testing.T) {
 	}
 	if !isSearchRef("search") || isSearchRef("llama3.2") {
 		t.Error("isSearchRef")
+	}
+}
+
+// An install draws its progress into the composer's top edge: named, with
+// a percentage and a filled share while downloading, a sweep otherwise.
+func TestInstallBarFillsTheComposerTop(t *testing.T) {
+	m := newTestModel(t)
+	m.splashDone = true
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 32})
+	plain := stripANSI(m.renderComposer(80))
+	m.installing, m.installFrac = "web search", 0.5
+	box := stripANSI(m.renderComposer(80))
+	top := strings.SplitN(box, "\n", 2)[0]
+	if !strings.Contains(top, "web search 50%") || !strings.HasPrefix(top, "╭") || !strings.HasSuffix(top, "╮") {
+		t.Fatalf("top edge = %q", top)
+	}
+	if n := strings.Count(top, "━"); n < 25 || n > 40 {
+		t.Errorf("half done filled %d cells of the edge: %q", n, top)
+	}
+	if lipgloss.Width(top) != lipgloss.Width(strings.SplitN(plain, "\n", 2)[0]) {
+		t.Error("the bar changed the composer's width")
+	}
+	if strings.Count(box, "\n") != strings.Count(plain, "\n") {
+		t.Error("the bar changed the composer's height")
+	}
+	m.installFrac = -1
+	if top := strings.SplitN(stripANSI(m.renderComposer(80)), "\n", 2)[0]; strings.Contains(top, "%") || !strings.Contains(top, "━") {
+		t.Errorf("unknown size: %q", top)
+	}
+	_, cmd := m.Update(installTickMsg{})
+	if cmd == nil {
+		t.Error("the bar stopped repainting mid-install")
+	}
+	m.installing = ""
+	if _, cmd := m.Update(installTickMsg{}); cmd != nil {
+		t.Error("the bar kept repainting after the install")
 	}
 }

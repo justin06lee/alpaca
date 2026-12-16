@@ -19,6 +19,38 @@ const installRowID = " install"
 type installProgressMsg struct {
 	ch   <-chan tea.Msg
 	text string
+	// frac is how far the current download has got, 0 to 1, or -1 for a
+	// step whose size is unknown.
+	frac float64
+}
+
+// installTickMsg repaints the install bar while an install runs.
+type installTickMsg struct{}
+
+// installFrame is the install bar's repaint interval: smooth enough for
+// the sweep of a step with no known size.
+const installFrame = 60 * time.Millisecond
+
+func installTick() tea.Cmd {
+	return tea.Tick(installFrame, func(time.Time) tea.Msg { return installTickMsg{} })
+}
+
+// progressFrac reads an update as a fraction, or -1 when it has no size.
+func progressFrac(p client.PullProgress) float64 {
+	if p.Total > 0 && (p.Status == "downloading" || p.Status == "copying") {
+		return clampFloat(float64(p.Completed)/float64(p.Total), 0, 1)
+	}
+	return -1
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // installDoneMsg ends an install.
@@ -62,13 +94,14 @@ func (m *Model) startSearchInstall() tea.Cmd {
 		defer cancel()
 		err := c.InstallSearch(ctx, func(p client.PullProgress) {
 			select {
-			case ch <- installProgressMsg{ch: ch, text: installStatus(searchRef, p)}:
+			case ch <- installProgressMsg{ch: ch, text: installStatus(searchRef, p), frac: progressFrac(p)}:
 			default:
 			}
 		})
 		ch <- installDoneMsg{ref: searchRef, err: err}
 	}()
-	return tea.Batch(m.setStatus("installing web search — SearXNG, on "+m.whereInstalls()+"; a few minutes…", false), waitInstall(ch))
+	m.installFrac, m.installStart = -1, time.Now()
+	return tea.Batch(m.setStatus("installing web search — SearXNG, on "+m.whereInstalls()+"; a few minutes…", false), waitInstall(ch), installTick())
 }
 
 // whereInstalls names the machine an install lands on.
@@ -115,13 +148,14 @@ func (m *Model) startInstall(ref string) tea.Cmd {
 			// Progress may be dropped when the interface is busy; the next
 			// update supersedes it anyway.
 			select {
-			case ch <- installProgressMsg{ch: ch, text: installStatus(ref, p)}:
+			case ch <- installProgressMsg{ch: ch, text: installStatus(ref, p), frac: progressFrac(p)}:
 			default:
 			}
 		})
 		ch <- installDoneMsg{ref: ref, model: model, err: err}
 	}()
-	return tea.Batch(m.setStatus("installing "+ref+"…", false), waitInstall(ch))
+	m.installFrac, m.installStart = -1, time.Now()
+	return tea.Batch(m.setStatus("installing "+ref+"…", false), waitInstall(ch), installTick())
 }
 
 func waitInstall(ch <-chan tea.Msg) tea.Cmd {
@@ -150,6 +184,7 @@ func (m *Model) handleInstallProgress(msg installProgressMsg) tea.Cmd {
 	if m.installing == "" {
 		return nil
 	}
+	m.installFrac = msg.frac
 	return tea.Batch(m.setStatus(msg.text, false), waitInstall(msg.ch))
 }
 

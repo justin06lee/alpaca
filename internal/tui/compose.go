@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"strings"
@@ -180,8 +181,86 @@ func (m *Model) syncInput() {
 	m.input, _ = m.input.Update(nil)
 }
 
-// renderComposer frames the input, or a stop hint while the model is talking.
+// renderComposer frames the input, with an install's progress drawn into
+// the frame's top edge while one runs.
 func (m *Model) renderComposer(width int) string {
+	box := m.renderComposerBox(width)
+	if m.installing == "" {
+		return box
+	}
+	top, rest, _ := strings.Cut(box, "\n")
+	return m.installBar(lipgloss.Width(top)) + "\n" + rest
+}
+
+// installBar is the composer's top edge as a progress bar: the install
+// named in it like a title, the edge filling in the accent as the download
+// goes, and a short sweep for a step of unknown size.
+func (m *Model) installBar(width int) string {
+	inner := width - 2
+	if inner < 10 {
+		return styleComposerBorder.Render("╭" + strings.Repeat("─", maxInt(0, inner)) + "╮")
+	}
+	label := " " + m.installing
+	if m.installFrac >= 0 {
+		label += fmt.Sprintf(" %d%%", int(m.installFrac*100))
+	}
+	label += " "
+	label = truncate(label, inner/2)
+	lead := 1
+	cells := inner - lead - lipgloss.Width(label)
+
+	fill := make([]bool, cells)
+	if m.installFrac >= 0 {
+		for i := 0; i < int(m.installFrac*float64(cells)+0.5) && i < cells; i++ {
+			fill[i] = true
+		}
+	} else {
+		// A segment a fifth of the edge, gliding back and forth.
+		seg := maxInt(3, cells/5)
+		span := maxInt(1, cells-seg)
+		step := int(time.Since(m.installStart) / installFrame)
+		at := step % (2 * span)
+		if at > span {
+			at = 2*span - at
+		}
+		for i := at; i < at+seg && i < cells; i++ {
+			fill[i] = true
+		}
+	}
+	edge := lipgloss.NewStyle().Foreground(m.frameColor())
+	var b strings.Builder
+	b.WriteString(edge.Render("╭" + strings.Repeat("─", lead)))
+	b.WriteString(styleMuted.Render(label))
+	for i := 0; i < cells; {
+		j := i
+		for j < cells && fill[j] == fill[i] {
+			j++
+		}
+		if fill[i] {
+			b.WriteString(styleToolMark.Render(strings.Repeat("━", j-i)))
+		} else {
+			b.WriteString(styleComposerBorder.Render(strings.Repeat("─", j-i)))
+		}
+		i = j
+	}
+	b.WriteString(edge.Render("╮"))
+	return b.String()
+}
+
+// frameColor is the colour renderComposerBox gives the frame.
+func (m *Model) frameColor() lipgloss.TerminalColor {
+	switch {
+	case m.editFrom >= 0 || m.asking():
+		return colorWarn
+	case !m.busy():
+		return colorAccent
+	}
+	return colorFaint
+}
+
+// renderComposerBox frames the input, or a stop hint while the model is
+// talking.
+func (m *Model) renderComposerBox(width int) string {
 	frame := styleComposer
 	if m.editFrom >= 0 || m.asking() {
 		frame = styleComposerEditing
