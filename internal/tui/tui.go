@@ -97,9 +97,13 @@ type Model struct {
 	// installCancel stops it.
 	installing    string
 	installCancel func()
-	store         *session.Store
-	profiles      *config.Profiles
-	profileName   string
+	// installFrac is how far the install's current download has got, or -1
+	// while a step of unknown size runs; installStart times the sweep.
+	installFrac  float64
+	installStart time.Time
+	store        *session.Store
+	profiles     *config.Profiles
+	profileName  string
 
 	sess *session.Session
 	// convEpoch counts the conversations this run has had on screen: it moves
@@ -327,6 +331,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case installProgressMsg:
 		return m, m.handleInstallProgress(msg)
+
+	case installTickMsg:
+		if m.installing == "" {
+			return m, nil
+		}
+		return m, installTick()
 
 	case installDoneMsg:
 		return m, m.handleInstallDone(msg)

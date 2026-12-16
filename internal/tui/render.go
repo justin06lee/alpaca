@@ -95,6 +95,9 @@ var (
 
 	styleComposerActive = styleComposer.BorderForeground(colorAccent)
 
+	// The composer's edge when an install bar takes its top.
+	styleComposerBorder = lipgloss.NewStyle().Foreground(colorFaint)
+
 	// The frame turns warm yellow while the composer holds an edit, so a
 	// branch-in-progress never masquerades as a fresh message.
 	styleComposerEditing = styleComposer.BorderForeground(colorWarn)
