@@ -361,3 +361,44 @@ func TestHumanBytes(t *testing.T) {
 		}
 	}
 }
+
+// Tool calls stream in fragments keyed by index; the parser hands them over
+// whole, on one chunk ahead of Done.
+func TestParseSSEAssemblesToolCalls(t *testing.T) {
+	stream := `data: {"choices":[{"delta":{"content":"Looking."}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"x\"}"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"list_files","arguments":""}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`
+	var calls []ToolCall
+	finish := ""
+	err := parseSSE(context.Background(), strings.NewReader(stream), func(ch Chunk) error {
+		if len(ch.ToolCalls) > 0 {
+			calls = ch.ToolCalls
+		}
+		if ch.FinishReason != "" {
+			finish = ch.FinishReason
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finish != "tool_calls" || len(calls) != 2 {
+		t.Fatalf("finish %q, calls %+v", finish, calls)
+	}
+	if calls[0].ID != "a" || calls[0].Function.Name != "read_file" || calls[0].Function.Arguments != `{"path":"x"}` {
+		t.Errorf("first call = %+v", calls[0])
+	}
+	if calls[1].Function.Arguments != "{}" {
+		t.Errorf("empty arguments = %q, want {}", calls[1].Function.Arguments)
+	}
+}
