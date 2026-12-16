@@ -78,7 +78,9 @@ func TestTrimHintsCapsTheList(t *testing.T) {
 }
 
 func TestBuildSearchOffByDefault(t *testing.T) {
-	provider, note, err := buildSearch("", "ignored")
+	// Off by default means off until installed: a fresh home has none.
+	t.Setenv("ALPACA_HOME", t.TempDir())
+	provider, note, err := buildSearch("", "ignored", &ownSearch{})
 	if err != nil {
 		t.Fatalf("buildSearch: %v", err)
 	}
@@ -91,14 +93,14 @@ func TestBuildSearchOffByDefault(t *testing.T) {
 }
 
 func TestBuildSearchRejectsUnknownKinds(t *testing.T) {
-	if _, _, err := buildSearch("bing", ""); err == nil || !strings.Contains(err.Error(), "searxng") {
+	if _, _, err := buildSearch("bing", "", &ownSearch{}); err == nil || !strings.Contains(err.Error(), "searxng") {
 		t.Errorf("err = %v, want a rejection naming the supported provider", err)
 	}
 }
 
 // An instance that is not answering yet is a warning, not a refusal to start.
 func TestBuildSearchToleratesAnUnreachableInstance(t *testing.T) {
-	provider, note, err := buildSearch("searxng", "http://127.0.0.1:1")
+	provider, note, err := buildSearch("searxng", "http://127.0.0.1:1", &ownSearch{})
 	if err != nil {
 		t.Fatalf("buildSearch treated an unreachable instance as fatal: %v", err)
 	}
@@ -309,8 +311,8 @@ func TestWaitForRelease(t *testing.T) {
 	}
 }
 
-// --search-url without --search looks like it should turn search on. It does
-// not, and the server used to start with search off and say nothing.
+// --search-url without --search looks like it should point search at that
+// instance. It does not, and the server used to say nothing.
 func TestIgnoredSearchFlagsWarnWithoutSearch(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -322,10 +324,11 @@ func TestIgnoredSearchFlagsWarnWithoutSearch(t *testing.T) {
 		{"search on, tuned", "searxng", []string{"search", "search-url", "search-rounds"}, ""},
 		{"url alone", "", []string{"search-url"},
 			"warning: --search-url has no effect without --search searxng"},
+		// Results and rounds tune alpaca's own search too, so only the url
+		// is idle without --search searxng.
 		{"url and rounds", "", []string{"port", "search-rounds", "search-url"},
-			"warning: --search-rounds and --search-url have no effect without --search searxng"},
-		{"all three", "", []string{"search-results", "search-rounds", "search-url"},
-			"warning: --search-results, --search-rounds and --search-url have no effect without --search searxng"},
+			"warning: --search-url has no effect without --search searxng"},
+		{"results and rounds", "", []string{"search-results", "search-rounds"}, ""},
 		// buildSearch treats a blank --search as off, so this is the same mistake.
 		{"blank search", "  ", []string{"search", "search-url"},
 			"warning: --search-url has no effect without --search searxng"},

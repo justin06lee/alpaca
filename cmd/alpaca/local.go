@@ -143,7 +143,11 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 	if def == "" && t.profile != nil {
 		def = t.profile.Model
 	}
-	local := client.LocalOptions{Model: def, Version: version, Profile: t.profile}
+	own := &ownSearch{}
+	local := client.LocalOptions{Model: def, Version: version, Profile: t.profile, SearchInstaller: own.install}
+	if p := own.current(); p != nil {
+		local.Search = p
+	}
 	if ollamaURL != "" {
 		daemon, err := ollama.New(ollamaURL)
 		if err != nil {
@@ -153,6 +157,13 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 	} else {
 		mgr := engine.New(engineOptions(t.engineBinary, t.store, nil))
 		local.Backend, local.Close = mgr, mgr.Close
+	}
+	stopBackend := local.Close
+	local.Close = func() {
+		if stopBackend != nil {
+			stopBackend()
+		}
+		own.close()
 	}
 	c, stop, err := client.NewLocal(ctx, local)
 	if err != nil {
