@@ -368,11 +368,25 @@ saved with the chat, and not sent back to the model on later turns.
 | `run_command` | Runs a shell command in the folder, with a timeout | Always |
 
 Each call shows in the transcript as it happens — `● edit main.go  +3 −1`,
-with the diff under it, or a command's last lines of output. A write, an edit
-or a command waits in the composer's place first, with what it will change:
-`y` runs it, `a` runs it and every later one of its kind in this chat, `n`
-declines it and hands the turn back to you. `esc` stops a command that is
-running. The model carries on after each step until it has an answer.
+with the diff under it, or a command's last lines of output. The model carries
+on after each step until it has an answer.
+
+How much it may do before asking is the **permissions** control at the
+composer's foot; `shift+tab` cycles it:
+
+| Mode | What waits for your yes |
+| --- | --- |
+| `ask all` | Every step, reads included |
+| `ask` (the default) | Writes, edits, commands, and anything outside the folder |
+| `auto edits` | Commands and anything outside the folder; file changes inside it just happen |
+| `yolo` | Nothing — edits and commands run without asking |
+
+A step that waits takes the composer's place, with what it will change: `y`
+runs it, `a` runs it and every later one of its kind in this chat, `n`
+declines it and hands the turn back to you, and `shift+tab` changes the mode —
+to one that would not ask, and the step goes ahead. `esc` stops a command that
+is running. Every chat starts in `ask`; `alpaca chat --permissions auto-edit`
+starts in another mode, and `alpaca chat --yolo` in yolo.
 
 The tools run where the chat runs: when the model lives on another machine,
 the files it works on are still this machine's, and nothing but the
@@ -392,12 +406,15 @@ keeps it out while leaving the client's tools in.
 
 ## The chat interface
 
-The composer's foot holds three controls: the model, how hard a reasoning
-model thinks (**effort**: auto, off, low, medium, high), and whether it may
-search the web. Press `↓` from the last line of your message to step onto
+The composer's foot holds the controls: the model, how hard a reasoning
+model thinks (**effort**: auto, off, low, medium, high), how much it may do in
+the folder before asking (**permissions**, see
+[Working in a folder](#working-in-a-folder)), and whether it may search the
+web. Press `↓` from the last line of your message to step onto
 them: `←`/`→` or `h`/`l` move along the row, `enter` (or `↓`/`j`) opens one and
 lays its choices out in the row, `esc` (or `↑`/`k`) goes back. A click works
-too, and each has its own key below; each server remembers its own choices. Effort reaches models that support it — "off" turns
+too, and the first three have their own keys below; each server remembers its
+effort and search choices. Effort reaches models that support it — "off" turns
 thinking off for any model with a thinking switch.
 
 | Key | Action |
@@ -407,9 +424,9 @@ thinking off for any model with a thinking switch.
 | `esc` | Stop generating or a running command, or clear the composer |
 | `ctrl+p` | Switch model — a popup over the chat |
 | `ctrl+t` | Cycle thinking effort: auto, off, low, medium, high |
-| `shift+tab` | Turn the model's web search on or off |
+| `shift+tab` | Cycle permissions: ask all, ask, auto edits, yolo |
 | `y` / `a` / `n` | Allow a write, edit or command · always in this chat · decline |
-| `↓` from the last line | Step onto the model, effort and web-search controls |
+| `↓` from the last line | Step onto the controls — model, effort, permissions, search |
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
 | `ctrl+r` | Regenerate the last reply |
@@ -535,6 +552,7 @@ alpaca install --from-ollama  link every model Ollama has on this machine
 alpaca remove <model>         uninstall a model
 alpaca chat                   open the chat interface, working in this folder
 alpaca chat --no-tools        same, but the model only talks
+alpaca chat --yolo            same, and nothing asks first (--permissions MODE)
 alpaca chat --local           chat with the models on this machine
 alpaca chat --demo            open it with no server, using canned replies
 alpaca serve                  start the API and print a connect string
