@@ -49,8 +49,9 @@ the same thing even when a remote server is already the default.
 `alpaca ask --local` and `alpaca models --local` are the one-shot versions. The
 model you pick is remembered for next time.
 
-Web search stays with `alpaca serve`. Link to a server started with `--search`
-when you want `/search`; a direct local chat reaches the model itself.
+Web search is one install away: `alpaca install search`, or open the
+**search** control in a chat (or type `/install search`) and it installs
+itself. See [Web search](#web-search).
 
 To use that model from your other machines, publish it and link them:
 
@@ -267,8 +268,30 @@ The model can look things up. The gateway runs the searches itself, so every
 client gets the capability with nothing to configure — the TUI, `alpaca ask`,
 curl, an OpenAI SDK.
 
-Search is off unless you turn it on, and the only provider is
-[SearXNG](https://docs.searxng.org), which you host yourself:
+Searches go through [SearXNG](https://docs.searxng.org), a metasearch engine
+alpaca installs and runs for you, privately, on the machine with the models:
+
+```sh
+alpaca install search
+```
+
+or, in a chat, open the **search** control at the composer's foot — it reads
+`not installed` until then — or type `/install search`. Either way the install
+happens on the machine serving the models (this one, chatting locally), the
+status bar shows its progress, and search is on the moment it finishes, with
+no restart.
+
+What it installs, all inside alpaca's config folder (`search/`, about 225 MB):
+a pinned [uv](https://docs.astral.sh/uv/), a Python of its own (whatever
+Python the machine has is left alone), and a pinned SearXNG, each download
+checked against a SHA-256 recorded in alpaca. SearXNG then starts on the first
+search — a few seconds — listening on loopback only, on a port and with a
+secret picked for that run, and stops with alpaca. Nothing leaves the machine
+until the model searches; then only the search itself, from SearXNG to the
+engines it asks. `alpaca remove search` deletes all of it.
+
+`alpaca serve --search none` keeps search off even when it is installed. To
+use a SearXNG you run yourself instead:
 
 ```sh
 docker run -d --name searxng -p 8888:8080 searxng/searxng
@@ -285,7 +308,8 @@ search:
     - json
 ```
 
-For a local-only instance you may also need `server.limiter: false`. alpaca
+For a local-only instance you may also need `server.limiter: false`. (The one
+alpaca installs is set up this way already.) alpaca
 detects that specific `403` and prints these instructions rather than making you
 go looking.
 
@@ -548,8 +572,9 @@ where you left off.
 ```
 alpaca install <model>        install a model (see Models), and the engine with it
 alpaca install engine         install llama.cpp, the engine that runs models
+alpaca install search         install web search: a private SearXNG, run when needed
 alpaca install --from-ollama  link every model Ollama has on this machine
-alpaca remove <model>         uninstall a model
+alpaca remove <model>         uninstall a model (or `search`)
 alpaca chat                   open the chat interface, working in this folder
 alpaca chat --no-tools        same, but the model only talks
 alpaca chat --yolo            same, and nothing asks first (--permissions MODE)

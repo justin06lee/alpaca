@@ -402,3 +402,26 @@ data: [DONE]
 		t.Errorf("empty arguments = %q, want {}", calls[1].Function.Arguments)
 	}
 }
+
+func TestInstallSearchReportsProgressThenSuccess(t *testing.T) {
+	c := connectTo(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/search/install" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"status":"fetching Python 3.13"}`+"\n"+`{"status":"installing SearXNG","file":"12s"}`+"\n"+`{"status":"success"}`+"\n")
+	})
+	var seen []string
+	if err := c.InstallSearch(context.Background(), func(p PullProgress) { seen = append(seen, p.Status) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "fetching Python 3.13" {
+		t.Errorf("progress = %v", seen)
+	}
+
+	failing := connectTo(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"status":"downloading"}`+"\n"+`{"error":"no network"}`+"\n")
+	})
+	if err := failing.InstallSearch(context.Background(), nil); err == nil || err.Error() != "no network" {
+		t.Errorf("err = %v", err)
+	}
+}

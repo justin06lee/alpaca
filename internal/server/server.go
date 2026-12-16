@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/search"
 )
 
@@ -40,6 +41,10 @@ type Options struct {
 	// runs the lookups itself so every client gets the capability without
 	// configuring anything.
 	Search search.Provider
+	// SearchInstaller, when set, lets a client have web search installed on
+	// this machine (POST /api/search/install); the provider it returns takes
+	// over from then on.
+	SearchInstaller func(ctx context.Context, progress func(models.Progress)) (search.Provider, error)
 	// SearchResults caps hits per query; SearchRounds caps tool passes per turn.
 	SearchResults int
 	SearchRounds  int
@@ -56,6 +61,11 @@ type Server struct {
 	// chat path from paying for it on every request.
 	capMu       sync.RWMutex
 	toolCapable map[string]bool
+
+	// search is the web search provider, which an install can switch on
+	// while the gateway runs.
+	searchMu sync.RWMutex
+	search   search.Provider
 }
 
 // New builds a gateway. A nil backend is a programming error and fails here,
@@ -67,7 +77,7 @@ func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Server{opts: opts, log: opts.Logger, toolCapable: map[string]bool{}}
+	return &Server{opts: opts, log: opts.Logger, toolCapable: map[string]bool{}, search: opts.Search}
 }
 
 // modelSupportsTools reports whether the model advertises the "tools"
@@ -134,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	// Native endpoint, so a client can run a search directly instead of hoping
 	// the model decides to call the tool.
 	mux.Handle("POST /api/search", s.authed(s.handleSearch))
+	mux.Handle("POST /api/search/install", s.authed(s.handleSearchInstall))
 	// Model management, for a backend that keeps its own models.
 	mux.Handle("POST /api/pull", s.authed(s.handlePull))
 	mux.Handle("POST /api/remove", s.authed(s.handleRemove))
@@ -202,10 +213,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	if models, err := s.opts.Backend.Models(r.Context()); err == nil {
 		info["models"] = len(models)
 	}
-	if s.searchEnabled() {
-		info["search"] = map[string]any{"enabled": true, "provider": s.opts.Search.Name()}
+	if p := s.searchProvider(); p != nil {
+		info["search"] = map[string]any{"enabled": true, "provider": p.Name()}
 	} else {
-		info["search"] = map[string]any{"enabled": false}
+		info["search"] = map[string]any{"enabled": false, "installable": s.opts.SearchInstaller != nil}
 	}
 
 	writeJSON(w, http.StatusOK, info)

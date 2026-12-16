@@ -56,9 +56,10 @@ alpaca serve — publish the models on this machine as a networked API
                     (persisted; pass --model "" to clear)
   --public HOST:PORT  advertise this internet-reachable address, for when you
                     have forwarded a port on the router yourself
-  --search KIND     enable web search for the model ("searxng"); the three
-                    flags below do nothing without it
-  --search-url URL  the SearXNG instance, e.g. http://localhost:8888
+  --search KIND     web search for the model: on by itself once installed
+                    (alpaca install search); "searxng" with --search-url
+                    uses a SearXNG you run; "none" turns it off
+  --search-url URL  that SearXNG instance, e.g. http://localhost:8888
   --search-results N  hits per query (default 5)
   --search-rounds N   how many searches the model may run per reply (default 3)
   --no-mdns         do not announce on the local network
@@ -169,9 +170,15 @@ alpaca serve — publish the models on this machine as a networked API
 		fmt.Fprintln(os.Stderr, warning)
 	}
 
-	searchProvider, searchNote, err := buildSearch(*searchKind, *searchURL)
+	own := &ownSearch{}
+	defer own.close()
+	searchProvider, searchNote, err := buildSearch(*searchKind, *searchURL, own)
 	if err != nil {
 		return err
+	}
+	var installSearch searchInstaller
+	if strings.TrimSpace(*searchKind) == "" {
+		installSearch = own.install
 	}
 
 	// --- tls --------------------------------------------------------------
@@ -225,16 +232,17 @@ alpaca serve — publish the models on this machine as a networked API
 	defer sniffer.Close()
 
 	gateway := server.New(server.Options{
-		Backend:       backend,
-		APIKey:        identity.APIKey,
-		ID:            identity.ID,
-		Name:          identity.Name,
-		DefaultModel:  identity.Model,
-		Version:       buildVersion(),
-		Logger:        log,
-		Search:        searchProvider,
-		SearchResults: *searchResults,
-		SearchRounds:  *searchRounds,
+		Backend:         backend,
+		APIKey:          identity.APIKey,
+		ID:              identity.ID,
+		Name:            identity.Name,
+		DefaultModel:    identity.Model,
+		Version:         buildVersion(),
+		Logger:          log,
+		Search:          searchProvider,
+		SearchInstaller: installSearch,
+		SearchResults:   *searchResults,
+		SearchRounds:    *searchRounds,
 	})
 
 	plainSrv := gateway.NewHTTPServer()
@@ -717,7 +725,7 @@ func ignoredSearchFlags(kind string, given []string) string {
 	var ignored []string
 	for _, name := range given {
 		switch name {
-		case "search-url", "search-results", "search-rounds":
+		case "search-url":
 			ignored = append(ignored, "--"+name)
 		}
 	}
@@ -736,10 +744,16 @@ func ignoredSearchFlags(kind string, given []string) string {
 //
 // The instance is pinged rather than queried: that confirms it is up using one
 // local request, without sending anything to an upstream engine just to check.
-func buildSearch(kind, instanceURL string) (search.Provider, string, error) {
+func buildSearch(kind, instanceURL string, own *ownSearch) (search.Provider, string, error) {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "":
-		return nil, "off — start with --search searxng --search-url URL to enable", nil
+		if p := own.current(); p != nil {
+			return p, "on · alpaca's own SearXNG, started on the first search", nil
+		}
+		return nil, "off — `alpaca install search` (or /install search in a chat) turns it on", nil
+
+	case "none", "off":
+		return nil, "off", nil
 
 	case "searxng":
 		if instanceURL == "" {

@@ -65,6 +65,8 @@ type Model struct {
 	ctlSpans       []ctlSpan
 	searchKnown    bool
 	searchOnServer bool
+	// searchInstallable reports a server that can install web search.
+	searchInstallable bool
 	// Choices for a chat with no profile to remember them on (the demo).
 	effortChoice   string
 	noSearchChoice bool
@@ -361,7 +363,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case infoMsg:
 		if msg.ok {
-			m.searchKnown, m.searchOnServer = true, msg.search
+			m.searchKnown, m.searchOnServer, m.searchInstallable = true, msg.search, msg.installable
 		}
 		return m, nil
 

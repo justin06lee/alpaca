@@ -28,6 +28,57 @@ type installDoneMsg struct {
 	err   error
 }
 
+// searchRef is what an install of web search is called while it runs.
+const searchRef = "web search"
+
+// isSearchRef reports /install search rather than a model.
+func isSearchRef(ref string) bool {
+	switch strings.ToLower(strings.TrimSpace(ref)) {
+	case "search", "web search", "web-search", "websearch", "searxng":
+		return true
+	}
+	return false
+}
+
+// startSearchInstall has the server install web search on its machine —
+// this one when chatting locally — and switch it on.
+func (m *Model) startSearchInstall() tea.Cmd {
+	if m.client == nil {
+		return m.setStatus("not connected yet", true)
+	}
+	if m.searchKnown && m.searchOnServer {
+		return m.setStatus("web search is already on", false)
+	}
+	if m.installing != "" {
+		return m.setStatus("already installing "+m.installing+" — one at a time", true)
+	}
+	m.installing = searchRef
+	ctx, cancel := context.WithCancel(context.Background())
+	m.installCancel = cancel
+	c := m.client
+	ch := make(chan tea.Msg, 8)
+	go func() {
+		defer close(ch)
+		defer cancel()
+		err := c.InstallSearch(ctx, func(p client.PullProgress) {
+			select {
+			case ch <- installProgressMsg{ch: ch, text: installStatus(searchRef, p)}:
+			default:
+			}
+		})
+		ch <- installDoneMsg{ref: searchRef, err: err}
+	}()
+	return tea.Batch(m.setStatus("installing web search — SearXNG, on "+m.whereInstalls()+"; a few minutes…", false), waitInstall(ch))
+}
+
+// whereInstalls names the machine an install lands on.
+func (m *Model) whereInstalls() string {
+	if m.client != nil && m.client.Route().Source == client.SourceLocal {
+		return "this machine"
+	}
+	return "the server"
+}
+
 // removeDoneMsg ends a removal.
 type removeDoneMsg struct {
 	name string
@@ -39,6 +90,9 @@ type removeDoneMsg struct {
 // the status bar while the chat stays usable.
 func (m *Model) startInstall(ref string) tea.Cmd {
 	ref = strings.TrimSpace(ref)
+	if isSearchRef(ref) {
+		return m.startSearchInstall()
+	}
 	if ref == "" {
 		return m.setStatus("usage: /install <model> — llama3.2, hf:owner/repo[:quant], a URL, or a .gguf path", true)
 	}
@@ -104,6 +158,11 @@ func (m *Model) handleInstallDone(msg installDoneMsg) tea.Cmd {
 	m.installCancel = nil
 	if msg.err != nil {
 		return m.setStatus("could not install "+msg.ref+": "+msg.err.Error(), true)
+	}
+	if msg.ref == searchRef {
+		m.searchKnown, m.searchOnServer = true, true
+		m.setSearchAllowed(true)
+		return tea.Batch(m.setStatus("web search installed and on — the model can look things up now", false), loadInfo(m.client))
 	}
 	mod := msg.model
 	status := fmt.Sprintf("installed %s · %s", mod.Name, client.HumanBytes(mod.Size))

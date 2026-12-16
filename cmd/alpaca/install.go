@@ -15,6 +15,7 @@ import (
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/engine"
 	"github.com/justin06lee/alpaca/internal/models"
+	"github.com/justin06lee/alpaca/internal/searxng"
 )
 
 func installUsage(w io.Writer) {
@@ -22,6 +23,8 @@ func installUsage(w io.Writer) {
 alpaca install — get a model, or the engine that runs them
 
   alpaca install engine                      llama.cpp, which runs the models
+  alpaca install search                      web search: a private SearXNG on
+                                             this machine, started when needed
   alpaca install llama3.2                    from Ollama's library, or linked
                                              straight from ~/.ollama if it is there
   alpaca install nanbeige/Nanbeige4.3-3B:bf16
@@ -90,6 +93,12 @@ func runInstall(args []string) error {
 	for _, ref := range refs {
 		if strings.EqualFold(ref, "engine") || strings.EqualFold(ref, "llama.cpp") {
 			if err := installEngine(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if isSearchRef(ref) {
+			if err := installSearch(ctx); err != nil {
 				return err
 			}
 			continue
@@ -192,6 +201,34 @@ func installEngine(ctx context.Context) error {
 	if custom := os.Getenv("ALPACA_ENGINE"); custom != "" {
 		fmt.Printf("note: ALPACA_ENGINE=%s is set, and takes precedence over this install\n", custom)
 	}
+	return nil
+}
+
+// isSearchRef reports a request for web search rather than a model.
+func isSearchRef(ref string) bool {
+	switch strings.ToLower(ref) {
+	case "search", "web-search", "websearch", "searxng":
+		return true
+	}
+	return false
+}
+
+func installSearch(ctx context.Context) error {
+	if searxng.Installed() {
+		fmt.Println("web search is already installed")
+		return nil
+	}
+	fmt.Println("installing web search: uv, a Python of its own, and SearXNG — a few hundred MB, a few minutes")
+	p := newProgressPrinter(os.Stdout)
+	if err := searxng.Install(ctx, "alpaca/"+buildVersion(), p.report); err != nil {
+		if ctx.Err() != nil {
+			return errors.New("install interrupted — run it again to continue")
+		}
+		return fmt.Errorf("install web search: %w", err)
+	}
+	dir, _ := searxng.Dir()
+	fmt.Printf("installed web search · %s\n", dir)
+	fmt.Println("alpaca serve and alpaca chat use it from now on; it starts on the first search")
 	return nil
 }
 
@@ -318,6 +355,13 @@ A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
 		return err
 	}
 	for _, name := range fs.Args() {
+		if isSearchRef(name) {
+			if err := searxng.Remove(); err != nil {
+				return err
+			}
+			fmt.Println("removed web search")
+			continue
+		}
 		m, err := store.Remove(name)
 		if err != nil {
 			return err

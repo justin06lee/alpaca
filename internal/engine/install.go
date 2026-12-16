@@ -416,3 +416,12 @@ func writeEntry(target string, r io.Reader, perm os.FileMode) error {
 	}
 	return out.Close()
 }
+
+// Unpack extracts a .tar.gz or .zip archive into dst, which must not exist
+// yet, dropping the one top-level folder its entries share, if any.
+func Unpack(archive, dst string) error {
+	if strings.HasSuffix(archive, ".zip") {
+		return unzip(archive, dst)
+	}
+	return untar(archive, dst)
+}

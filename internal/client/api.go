@@ -139,6 +139,9 @@ type Info struct {
 	// Search reports whether the server can search the web for the model.
 	Search struct {
 		Enabled bool `json:"enabled"`
+		// Installable reports a server that can install web search on
+		// request (InstallSearch).
+		Installable bool `json:"installable"`
 	} `json:"search"`
 	// Backend is what runs the server's models.
 	Backend struct {
@@ -550,6 +553,47 @@ func (c *Client) Pull(ctx context.Context, ref string, onProgress func(PullProgr
 		return nil, fmt.Errorf("read install progress: %w", err)
 	}
 	return nil, fmt.Errorf("the server stopped reporting before the install finished")
+}
+
+// InstallSearch asks the server to install web search on its machine and
+// switch it on, reporting progress as it goes.
+func (c *Client) InstallSearch(ctx context.Context, onProgress func(PullProgress)) error {
+	resp, err := c.post(ctx, "/api/search/install", map[string]any{})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	scan := bufio.NewScanner(resp.Body)
+	scan.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scan.Scan() {
+		line := bytes.TrimSpace(scan.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev struct {
+			PullProgress
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return fmt.Errorf("unreadable install progress: %w", err)
+		}
+		switch {
+		case ev.Error != "":
+			return fmt.Errorf("%s", ev.Error)
+		case ev.Status == "success":
+			return nil
+		case onProgress != nil:
+			onProgress(ev.PullProgress)
+		}
+	}
+	if err := scan.Err(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("read install progress: %w", err)
+	}
+	return fmt.Errorf("the server stopped reporting before the install finished")
 }
 
 // RemoveModel asks the server to uninstall a model.
