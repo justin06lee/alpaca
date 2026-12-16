@@ -8,16 +8,17 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 )
 
-// The composer's foot carries three controls: the model, how hard it thinks,
-// and whether it may search the web. They are plain text, the way a status
-// line is. ↓ from the last line of the text moves onto them; ←/→ or h/l move
+// The composer's foot carries the controls: the model, how hard it thinks,
+// how much it may do in the folder before asking, and whether it may search
+// the web. They are plain text, the way a status line is. ↓ from the last line of the text moves onto them; ←/→ or h/l move
 // along them; enter opens one, spelling out its choices in place (the model
 // opens the model picker); esc or ↑ goes back. A click does the same, and
-// each has a key of its own — ctrl+p, ctrl+t, shift+tab.
+// the first three have a key of their own — ctrl+p, ctrl+t, shift+tab.
 
 type controlKind int
 
@@ -25,6 +26,7 @@ const (
 	ctlNone controlKind = iota
 	ctlModel
 	ctlEffort
+	ctlPerm
 	ctlSearch
 )
 
@@ -106,41 +108,74 @@ func (m *Model) cycleEffort() tea.Cmd {
 	return m.setEffort("")
 }
 
-// toggleSearch flips the web-search permission (shift+tab).
-func (m *Model) toggleSearch() tea.Cmd {
-	if m.searchKnown && !m.searchOnServer {
-		return m.setStatus("this server has no web search", true)
+// setPermMode changes how much the model may do without asking. A call
+// waiting on a yes that the new mode would not ask about goes ahead.
+func (m *Model) setPermMode(mode agent.Mode) tea.Cmd {
+	m.permMode = mode
+	note := "permissions: " + mode.Label()
+	switch mode {
+	case agent.AskAll:
+		note += " — every step waits for your yes"
+	case agent.Ask:
+		note += " — writes, edits and commands wait for your yes"
+	case agent.AutoEdit:
+		note += " — file changes go ahead; commands still ask"
+	case agent.Yolo:
+		note += " — nothing asks: edits and commands just run"
 	}
-	return m.setSearchAllowed(!m.searchAllowed())
+	status := m.setStatus(note, false)
+	if m.asking() && !m.needsYes(m.pending[0]) {
+		return tea.Batch(status, m.runTool(m.pending[0]))
+	}
+	return status
 }
 
-// control is one of the three as drawn: its kind, the muted label before it
-// and the value. off marks web search on a server that has none.
+// cyclePermMode moves to the next permission mode (shift+tab).
+func (m *Model) cyclePermMode() tea.Cmd {
+	if m.work == nil {
+		return m.setStatus("the model has no tools in this chat (started with --no-tools)", true)
+	}
+	for i, mode := range agent.Modes {
+		if mode == m.permMode {
+			return m.setPermMode(agent.Modes[(i+1)%len(agent.Modes)])
+		}
+	}
+	return m.setPermMode(agent.Ask)
+}
+
+// control is one control as drawn: its kind, the muted label before it and
+// the value. off marks web search on a server that has none; loud marks a
+// value worth noticing, like yolo.
 type control struct {
 	kind  controlKind
 	label string
 	value string
 	off   bool
+	loud  bool
 }
 
-// controls are the three, in order.
+// controls are the controls, in order. Permissions only show when the
+// model has the folder to work in.
 func (m *Model) controls() []control {
 	model := m.sess.Model
 	if model == "" {
 		model = "choose a model"
 	}
-	search := control{kind: ctlSearch, label: "web search", value: "on"}
+	search := control{kind: ctlSearch, label: "search", value: "on"}
 	switch {
 	case m.searchKnown && !m.searchOnServer:
 		search = control{kind: ctlSearch, value: "no web search", off: true}
 	case !m.searchAllowed():
 		search.value = "off"
 	}
-	return []control{
+	out := []control{
 		{kind: ctlModel, value: model},
 		{kind: ctlEffort, label: "effort", value: effortLabel(m.effort())},
-		search,
 	}
+	if m.work != nil {
+		out = append(out, control{kind: ctlPerm, label: "permissions", value: m.permMode.Label(), loud: m.permMode == agent.Yolo})
+	}
+	return append(out, search)
 }
 
 // ctlSpan is where a control, or one of the open control's choices, sits:
@@ -164,11 +199,15 @@ const ctlSep = "  ·  "
 // controlSegs lays the controls out as plain runs of text: muted labels,
 // values in the text colour, the focused control lit the way a focused
 // attachment chip is, and the open one spelled out as its choices in place.
-// modelRoom, when positive, caps the model name's width.
-func (m *Model) controlSegs(modelRoom int) []seg {
+// modelRoom, when positive, caps the model name's width; onlyOpen leaves
+// out every control but the open one.
+func (m *Model) controlSegs(modelRoom int, onlyOpen bool) []seg {
 	var out []seg
 	for i, c := range m.controls() {
-		if i > 0 {
+		if onlyOpen && (m.menu == nil || m.menu.kind != c.kind) {
+			continue
+		}
+		if i > 0 && !onlyOpen {
 			out = append(out, seg{text: ctlSep, style: styleFaint})
 		}
 		if m.menu != nil && m.menu.kind == c.kind {
@@ -200,8 +239,11 @@ func (m *Model) controlSegs(modelRoom int) []seg {
 			continue
 		}
 		valueStyle := styleControl
-		if c.off {
+		switch {
+		case c.off:
 			valueStyle = styleFaint
+		case c.loud:
+			valueStyle = styleWarn
 		}
 		if c.label != "" {
 			out = append(out, seg{text: c.label + " ", style: styleMuted, span: span})
@@ -237,11 +279,16 @@ func (m *Model) controlsKeys() string {
 // controlsRow draws the controls, with "? for keys" at the far right when
 // there is room for it, and records where each control landed in the row.
 func (m *Model) controlsRow(width int) string {
-	segs := m.controlSegs(0)
+	segs := m.controlSegs(0, false)
 	if over := segsWidth(segs) - width; over > 0 {
 		// A long model name gives way before the other controls do.
 		name := lipgloss.Width(m.controls()[0].value)
-		segs = m.controlSegs(maxInt(6, name-over))
+		segs = m.controlSegs(maxInt(6, name-over), false)
+	}
+	if segsWidth(segs) > width && m.menu != nil {
+		// Still too narrow for every control beside the open one's
+		// choices: the choices get the row until one is picked.
+		segs = m.controlSegs(0, true)
 	}
 	var b strings.Builder
 	m.drawnSpans = m.drawnSpans[:0]
@@ -354,6 +401,16 @@ func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
 			}
 		}
 		m.menu = menu
+	case ctlPerm:
+		menu := &controlMenu{kind: kind, current: string(m.permMode)}
+		for i, mode := range agent.Modes {
+			menu.items = append(menu.items, string(mode))
+			menu.labels = append(menu.labels, mode.Label())
+			if mode == m.permMode {
+				menu.cursor = i
+			}
+		}
+		m.menu = menu
 	case ctlSearch:
 		if m.searchKnown && !m.searchOnServer {
 			return m.setStatus("this server has no web search", true)
@@ -377,6 +434,8 @@ func (m *Model) chooseMenu(i int) tea.Cmd {
 	switch menu.kind {
 	case ctlEffort:
 		return m.setEffort(menu.items[i])
+	case ctlPerm:
+		return m.setPermMode(agent.Mode(menu.items[i]))
 	case ctlSearch:
 		return m.setSearchAllowed(menu.items[i] == "on")
 	}

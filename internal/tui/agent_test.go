@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/session"
@@ -212,4 +213,50 @@ func TestPuttingAChatAwayAnswersItsWaitingCalls(t *testing.T) {
 	if last.Role != client.RoleTool || !strings.Contains(last.Content, "stopped") {
 		t.Errorf("the archived chat ends with %+v", last)
 	}
+}
+
+func TestPermissionModes(t *testing.T) {
+	m, dir := agentModel(t)
+
+	// The row shows the mode, and opening it lays out all four.
+	if view := stripANSI(m.View()); !strings.Contains(view, "permissions ask") {
+		t.Fatalf("no permissions control:\n%s", view)
+	}
+	m.openControlMenu(ctlPerm)
+	if view := stripANSI(m.View()); !strings.Contains(view, "ask all  ask  auto edits  yolo") {
+		t.Fatalf("choices not laid out:\n%s", view)
+	}
+	m.chooseMenu(3)
+	if m.permMode != agent.Yolo {
+		t.Fatalf("mode %s after choosing yolo", m.permMode)
+	}
+
+	// Yolo: the write runs without a question.
+	m.input.SetValue("create a file")
+	m.send()
+	cmd := drain(t, m)
+	if !m.toolRunning {
+		t.Fatal("yolo still asked")
+	}
+	m.Update(await[toolDoneMsg](t, cmd))
+	drain(t, m)
+	if _, err := os.Stat(filepath.Join(dir, "hello-from-alpaca.txt")); err != nil {
+		t.Fatal("the write did not happen")
+	}
+
+	// Ask all: even a listing waits. shift+tab moves to ask, which runs a
+	// listing inside the folder without a question, so it goes ahead.
+	m.setPermMode(agent.AskAll)
+	m.input.SetValue("look at the project")
+	m.send()
+	drain(t, m)
+	if !m.asking() {
+		t.Fatal("ask all did not ask for a listing")
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.permMode != agent.Ask || !m.toolRunning {
+		t.Fatal("switching to a mode that would not ask left the call waiting")
+	}
+	m.Update(await[toolDoneMsg](t, cmd))
+	drain(t, m)
 }

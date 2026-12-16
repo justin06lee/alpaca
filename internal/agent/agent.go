@@ -123,11 +123,12 @@ type Plan struct {
 	// without asking anyone.
 	Err error
 
-	call   client.ToolCall
-	args   map[string]any
-	path   string // resolved
-	before string // a write or edit's file content before, for its result
-	after  string
+	call    client.ToolCall
+	args    map[string]any
+	outside bool   // the path leads out of the project
+	path    string // resolved
+	before  string // a write or edit's file content before, for its result
+	after   string
 }
 
 // Result is what a call did.
@@ -329,5 +330,6 @@ func (w *Workspace) needPath(p *Plan) (inside bool) {
 		return false
 	}
 	p.path, inside = w.resolve(path)
+	p.outside = !inside
 	return inside
 }

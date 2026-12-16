@@ -86,7 +86,7 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+t":
 		return m, m.cycleEffort()
 	case "shift+tab":
-		return m, m.toggleSearch()
+		return m, m.cyclePermMode()
 	}
 
 	// A bracketed paste arrives as one big KeyRunes. It is always handled

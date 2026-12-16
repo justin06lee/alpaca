@@ -106,13 +106,22 @@ func (m *Model) nextTool() tea.Cmd {
 		return m.startStream()
 	}
 	p := m.pending[0]
-	if p.Ask && p.Err == nil && !m.allowed[p.Name()] {
+	if m.needsYes(p) {
 		// Waits for y, a or n (handleApprovalKey).
 		m.refreshViewport(true)
 		return nil
 	}
 	return m.runTool(p)
 }
+
+// needsYes reports whether a call waits for the user under the current
+// permission mode and what they have already said always to.
+func (m *Model) needsYes(p agent.Plan) bool {
+	return m.permMode.Asks(p) && !m.allowed[p.Name()]
+}
+
+// SetPermissions starts the chat in a permission mode.
+func (m *Model) SetPermissions(mode agent.Mode) { m.permMode = mode }
 
 // runTool carries out a call off the update loop.
 func (m *Model) runTool(p agent.Plan) tea.Cmd {
@@ -184,6 +193,8 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		m.allowed[p.Name()] = true
 		return m.runTool(p)
+	case "shift+tab":
+		return m.cyclePermMode()
 	case "n", "N", "esc":
 		m.pending = m.pending[1:]
 		m.recordTool(p, agent.Declined())
@@ -356,7 +367,7 @@ func (m *Model) approvalBody(inner int) string {
 	}
 	kind := map[string]string{
 		agent.ToolWrite: "writes", agent.ToolEdit: "edits", agent.ToolRun: "commands",
-		agent.ToolRead: "reads outside", agent.ToolList: "listings outside", agent.ToolSearch: "searches outside",
+		agent.ToolRead: "reads", agent.ToolList: "listings", agent.ToolSearch: "searches",
 	}[p.Name()]
 	keys := []string{
 		styleStatusKey.Render("y") + styleMuted.Render(" yes"),
