@@ -143,6 +143,7 @@ func (m *Model) clearMessages() tea.Cmd {
 	// An empty chat was asked for, so a reply in progress is dropped rather
 	// than committed — left to finish, it came back into the cleared chat.
 	m.discardStream()
+	m.haltAgent()
 	m.sess.Clear()
 	m.convEpoch++
 	m.editFrom = -1

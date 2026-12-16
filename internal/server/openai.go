@@ -42,7 +42,14 @@ type chatCompletionRequest struct {
 	ReasoningEffort string `json:"reasoning_effort"`
 	// ToolChoice "none" keeps the gateway's own tools — web search — out of
 	// the request. It is how a client withholds permission to search.
-	ToolChoice     json.RawMessage `json:"tool_choice"`
+	ToolChoice json.RawMessage `json:"tool_choice"`
+	// Tools are the client's own functions. A call to one is handed back to
+	// the client to run, in OpenAI's shape, rather than run here.
+	Tools []clientTool `json:"tools"`
+	// WebSearch false keeps the gateway's web search out while leaving the
+	// client's own tools in, which tool_choice "none" cannot. An alpaca
+	// extension; other clients never send it.
+	WebSearch      *bool           `json:"web_search"`
 	Seed           *int            `json:"seed"`
 	ResponseFormat *responseFormat `json:"response_format"`
 	StreamOptions  *streamOptions  `json:"stream_options"`
@@ -59,6 +66,77 @@ type streamOptions struct {
 type chatMessage struct {
 	Role    string  `json:"role"`
 	Content content `json:"content"`
+	// ToolCalls is an assistant turn's request for tools, replayed by the
+	// client; ToolCallID ties a tool turn to the call it answers.
+	ToolCalls  []wireToolCall `json:"tool_calls"`
+	ToolCallID string         `json:"tool_call_id"`
+	Name       string         `json:"name"`
+}
+
+// clientTool is one function declaration in OpenAI's shape.
+type clientTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	} `json:"function"`
+}
+
+// wireToolCall is a tool call in OpenAI's shape: arguments as a
+// JSON-encoded string. Index is set only on streamed deltas.
+type wireToolCall struct {
+	Index    *int   `json:"index,omitempty"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name string `json:"name"`
+		// Arguments is kept raw on the way in: OpenAI sends a string, and
+		// some clients send the object itself.
+		Arguments json.RawMessage `json:"arguments"`
+	} `json:"function"`
+}
+
+// toWire renders a model's tool call for the client, with an id it can
+// answer to.
+func toWire(call ollama.ToolCall) wireToolCall {
+	var w wireToolCall
+	w.ID = call.ID
+	if w.ID == "" {
+		w.ID = "call_" + strings.TrimPrefix(newCompletionID(), "chatcmpl-")
+	}
+	w.Type = "function"
+	w.Function.Name = call.Function.Name
+	args, _ := json.Marshal(argumentText(call.Function.Arguments))
+	w.Function.Arguments = args
+	return w
+}
+
+// argumentText is a call's arguments as the JSON text of an object,
+// whichever shape they arrived in.
+func argumentText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "{}"
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
+}
+
+// argumentObject is the reverse: arguments as raw JSON, an object when the
+// text holds one, which is what Ollama wants and llama.cpp accepts.
+func argumentObject(raw json.RawMessage) json.RawMessage {
+	text := strings.TrimSpace(argumentText(raw))
+	if text == "" {
+		return json.RawMessage("{}")
+	}
+	if json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	quoted, _ := json.Marshal(text)
+	return quoted
 }
 
 // content accepts both shapes OpenAI allows for a message body: a plain string,
@@ -164,12 +242,31 @@ func (r *chatCompletionRequest) toOllama() (ollama.ChatRequest, error) {
 	}
 
 	msgs := make([]ollama.Message, 0, len(r.Messages))
+	// A tool turn names the call it answers; Ollama wants the tool's name.
+	callNames := map[string]string{}
 	for i, m := range r.Messages {
 		role := strings.TrimSpace(m.Role)
 		if role == "" {
 			return ollama.ChatRequest{}, fmt.Errorf("messages[%d] is missing `role`", i)
 		}
-		msgs = append(msgs, ollama.Message{Role: role, Content: m.Content.Text, Images: m.Content.Images})
+		msg := ollama.Message{Role: role, Content: m.Content.Text, Images: m.Content.Images, ToolCallID: m.ToolCallID}
+		for _, call := range m.ToolCalls {
+			msg.ToolCalls = append(msg.ToolCalls, ollama.ToolCall{
+				ID: call.ID,
+				Function: ollama.ToolCallFunction{
+					Name:      call.Function.Name,
+					Arguments: argumentObject(call.Function.Arguments),
+				},
+			})
+			callNames[call.ID] = call.Function.Name
+		}
+		if role == "tool" {
+			msg.ToolName = m.Name
+			if msg.ToolName == "" {
+				msg.ToolName = callNames[m.ToolCallID]
+			}
+		}
+		msgs = append(msgs, msg)
 	}
 
 	opts := &ollama.Options{
@@ -186,6 +283,21 @@ func (r *chatCompletionRequest) toOllama() (ollama.ChatRequest, error) {
 	}
 
 	req := ollama.ChatRequest{Model: r.Model, Messages: msgs, Options: opts}
+	for i, t := range r.Tools {
+		if t.Type != "" && t.Type != "function" {
+			return ollama.ChatRequest{}, fmt.Errorf("tools[%d]: only function tools are supported", i)
+		}
+		if strings.TrimSpace(t.Function.Name) == "" {
+			return ollama.ChatRequest{}, fmt.Errorf("tools[%d] is missing `function.name`", i)
+		}
+		var params any = map[string]any{"type": "object", "properties": map[string]any{}}
+		if len(t.Function.Parameters) > 0 && string(t.Function.Parameters) != "null" {
+			params = t.Function.Parameters
+		}
+		req.Tools = append(req.Tools, ollama.Tool{Type: "function", Function: ollama.ToolFunction{
+			Name: t.Function.Name, Description: t.Function.Description, Parameters: params,
+		}})
+	}
 	switch effort := strings.ToLower(strings.TrimSpace(r.ReasoningEffort)); effort {
 	case "":
 	case "none", "low", "medium", "high":
@@ -252,8 +364,9 @@ type chunkChoice struct {
 }
 
 type responseMsg struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role      string         `json:"role,omitempty"`
+	Content   string         `json:"content,omitempty"`
+	ToolCalls []wireToolCall `json:"tool_calls,omitempty"`
 }
 
 type usage struct {
@@ -306,24 +419,74 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The model can only search if the gateway was started with a provider,
-	// the model itself advertises tool support, and the client did not say
-	// tool_choice "none".
-	if !req.toolsRefused() {
-		s.prepareTools(r.Context(), &ollamaReq)
-	}
+	turn := s.planTools(r, &req, &ollamaReq)
 
 	if req.Stream {
-		s.streamChat(w, r, req, ollamaReq)
+		s.streamChat(w, r, req, ollamaReq, turn)
 		return
 	}
-	s.bufferChat(w, r, ollamaReq)
+	s.bufferChat(w, r, ollamaReq, turn)
+}
+
+// toolPlan is which tools a request ended up with: the client's own, which
+// are handed back to it when called, and whether the gateway offered its
+// web search, which it runs itself.
+type toolPlan struct {
+	client map[string]bool
+	search bool
+	// dropped reports client tools withheld from a model that cannot call
+	// them, so the client can say so instead of waiting for calls.
+	dropped bool
+}
+
+// planTools settles the request's tools. tool_choice "none" withholds every
+// tool. The client's tools reach only a model that advertises tool support —
+// one without it is rejected by Ollama and talks the calls as prose on
+// llama.cpp. Web search is added when the gateway has a provider, the model
+// can call tools, and the client did not turn it off.
+func (s *Server) planTools(r *http.Request, req *chatCompletionRequest, ollamaReq *ollama.ChatRequest) toolPlan {
+	var plan toolPlan
+	if req.toolsRefused() {
+		ollamaReq.Tools = nil
+		return plan
+	}
+	if len(ollamaReq.Tools) > 0 {
+		if !s.modelSupportsTools(r.Context(), ollamaReq.Model) {
+			ollamaReq.Tools = nil
+			plan.dropped = true
+		} else {
+			plan.client = map[string]bool{}
+			for _, t := range ollamaReq.Tools {
+				plan.client[t.Function.Name] = true
+			}
+		}
+	}
+	if req.WebSearch != nil && !*req.WebSearch {
+		return plan
+	}
+	if plan.client[searchToolName] {
+		return plan // the client brought its own; it runs that one itself
+	}
+	before := len(ollamaReq.Tools)
+	s.prepareTools(r.Context(), ollamaReq)
+	plan.search = len(ollamaReq.Tools) > before
+	return plan
+}
+
+// forClient reports whether a call is the client's to run: any call but
+// the gateway's own search, once the client has brought tools of its own.
+func (p toolPlan) forClient(call ollama.ToolCall) bool {
+	if p.client == nil {
+		return false
+	}
+	return !(p.search && call.Function.Name == searchToolName)
 }
 
 // bufferChat collects the whole reply and returns it as one JSON document.
-func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.ChatRequest) {
+func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.ChatRequest, plan toolPlan) {
 	var body strings.Builder
 	var final ollama.Chunk
+	var handBack []ollama.ToolCall
 
 	// Tool rounds run to completion before anything is returned. The first
 	// generation that produces prose is the answer: the streaming path cannot
@@ -339,8 +502,12 @@ func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.C
 		var calls []ollama.ToolCall
 
 		err := s.opts.Backend.Chat(r.Context(), req, func(ch ollama.Chunk) error {
-			if len(ch.ToolCalls) > 0 {
-				calls = append(calls, ch.ToolCalls...)
+			for _, call := range ch.ToolCalls {
+				if plan.forClient(call) {
+					handBack = append(handBack, call)
+				} else {
+					calls = append(calls, call)
+				}
 			}
 			body.WriteString(ch.Content)
 			if ch.Done {
@@ -353,23 +520,27 @@ func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.C
 			return
 		}
 
-		if len(calls) == 0 || body.Len() > 0 || lastRound {
+		if len(handBack) > 0 || len(calls) == 0 || body.Len() > 0 || lastRound {
 			break
 		}
 		s.resolveToolCalls(r.Context(), &req, calls)
 	}
 
+	msg := responseMsg{Role: "assistant", Content: body.String()}
+	reason := finishReason(final.Reason)
+	if len(handBack) > 0 {
+		for _, call := range handBack {
+			msg.ToolCalls = append(msg.ToolCalls, toWire(call))
+		}
+		reason = "tool_calls"
+	}
 	writeJSON(w, http.StatusOK, completionResponse{
 		ID:      newCompletionID(),
 		Object:  "chat.completion",
 		Created: time.Now().Unix(),
 		Model:   req.Model,
-		Choices: []completionChoice{{
-			Index:        0,
-			Message:      responseMsg{Role: "assistant", Content: body.String()},
-			FinishReason: finishReason(final.Reason),
-		}},
-		Usage: usageFrom(final.Stats),
+		Choices: []completionChoice{{Index: 0, Message: msg, FinishReason: reason}},
+		Usage:   usageFrom(final.Stats),
 	})
 }
 
@@ -380,7 +551,7 @@ func (s *Server) bufferChat(w http.ResponseWriter, r *http.Request, req ollama.C
 // so an immediate failure — an unknown model, a daemon that is down — would
 // have to be reported as a 200 containing an error. Deferring the header lets
 // those cases return a truthful HTTP status instead.
-func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatCompletionRequest, ollamaReq ollama.ChatRequest) {
+func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatCompletionRequest, ollamaReq ollama.ChatRequest, plan toolPlan) {
 	ctrl := http.NewResponseController(w)
 	id := newCompletionID()
 	created := time.Now().Unix()
@@ -411,10 +582,20 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 		started = true
 
 		// OpenAI's first chunk announces the role and carries no content.
-		return emit(chunkResponse{
+		if err := emit(chunkResponse{
 			ID: id, Object: "chat.completion.chunk", Created: created, Model: ollamaReq.Model,
 			Choices: []chunkChoice{{Index: 0, Delta: responseMsg{Role: "assistant"}}},
-		})
+		}); err != nil {
+			return err
+		}
+		if plan.dropped {
+			return emit(chunkResponse{
+				ID: id, Object: "chat.completion.chunk", Created: created, Model: ollamaReq.Model,
+				Choices: []chunkChoice{},
+				Alpaca:  &alpacaEvent{Event: "tools_unsupported", Detail: ollamaReq.Model},
+			})
+		}
+		return nil
 	}
 
 	// notify reports a tool round to the client. The frame carries no choices,
@@ -429,6 +610,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 	}
 
 	var err error
+	var handBack []ollama.ToolCall
 	for round := 0; ; round++ {
 		lastRound := round >= s.maxRounds()
 		if lastRound {
@@ -446,8 +628,15 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 			// the call falls through so the prose is streamed rather than lost —
 			// and prose ends the tool loop below, exactly as it does when it
 			// arrives in a frame of its own.
-			if len(ch.ToolCalls) > 0 && !producedContent && !lastRound {
-				calls = append(calls, ch.ToolCalls...)
+			// The client's calls are its to run, prose or no prose before
+			// them; they are handed back when the reply ends.
+			for _, call := range ch.ToolCalls {
+				switch {
+				case plan.forClient(call):
+					handBack = append(handBack, call)
+				case !producedContent && !lastRound:
+					calls = append(calls, call)
+				}
 			}
 			if ch.Done {
 				final = ch
@@ -471,7 +660,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 			break
 		}
 
-		if len(calls) == 0 || producedContent || lastRound {
+		if len(handBack) > 0 || len(calls) == 0 || producedContent || lastRound {
 			break
 		}
 
@@ -522,6 +711,19 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, req chatComp
 	}
 
 	reason := finishReason(final.Reason)
+	if len(handBack) > 0 {
+		delta := responseMsg{}
+		for i, call := range handBack {
+			wire := toWire(call)
+			wire.Index = &i
+			delta.ToolCalls = append(delta.ToolCalls, wire)
+		}
+		_ = emit(chunkResponse{
+			ID: id, Object: "chat.completion.chunk", Created: created, Model: ollamaReq.Model,
+			Choices: []chunkChoice{{Index: 0, Delta: delta}},
+		})
+		reason = "tool_calls"
+	}
 	stop := chunkResponse{
 		ID: id, Object: "chat.completion.chunk", Created: created, Model: ollamaReq.Model,
 		Choices: []chunkChoice{{Index: 0, Delta: responseMsg{}, FinishReason: &reason}},

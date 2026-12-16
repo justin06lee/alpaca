@@ -16,6 +16,10 @@ import (
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// ToolCalls is set on an assistant turn that asked for tools to run.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	// ToolCallID ties a tool turn to the call it answers.
+	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
 // Roles used by the chat API.
@@ -23,7 +27,35 @@ const (
 	RoleSystem    = "system"
 	RoleUser      = "user"
 	RoleAssistant = "assistant"
+	RoleTool      = "tool"
 )
+
+// Tool is a function the model may ask the client to run, in OpenAI's shape.
+type Tool struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction is a tool's name, what it does, and its JSON Schema parameters.
+type ToolFunction struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Parameters  any    `json:"parameters"`
+}
+
+// ToolCall is the model asking for a tool to run. Arguments is the
+// JSON-encoded object of its arguments, as a string, the way OpenAI sends it.
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+// ToolCallFunction names the tool and carries its arguments.
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
 
 // ChatRequest asks for a completion.
 type ChatRequest struct {
@@ -36,6 +68,10 @@ type ChatRequest struct {
 	Effort string
 	// NoSearch withholds permission for the model to search the web.
 	NoSearch bool
+	// Tools are functions the model may ask this client to run. A call to
+	// one ends the reply with FinishReason "tool_calls" and the calls on the
+	// last chunk before Done.
+	Tools []Tool
 }
 
 // Usage reports token counts for a completed reply.
@@ -56,6 +92,8 @@ type Chunk struct {
 	// ignore, so they cost nothing for anyone who does not want them.
 	Event  string
 	Detail string
+	// ToolCalls are the calls the model made, complete, on one chunk.
+	ToolCalls []ToolCall
 }
 
 // SearchResult is one hit from the server's search provider.
@@ -155,7 +193,15 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, onChunk func(Chunk) 
 	if req.Effort != "" {
 		payload["reasoning_effort"] = req.Effort
 	}
-	if req.NoSearch {
+	switch {
+	case len(req.Tools) > 0:
+		payload["tools"] = req.Tools
+		if req.NoSearch {
+			// tool_choice "none" would forbid these tools too; this keeps
+			// only the server's web search out.
+			payload["web_search"] = false
+		}
+	case req.NoSearch:
 		payload["tool_choice"] = "none"
 	}
 
@@ -174,6 +220,10 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 	scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	var sawTerminator bool
+	// Tool calls stream in fragments keyed by index: the first fragment of
+	// each carries its id and name, the rest pieces of its arguments.
+	var calls []ToolCall
+	callAt := map[int]int{}
 	for scan.Scan() {
 		line := bytes.TrimSpace(scan.Bytes())
 		if len(line) == 0 {
@@ -198,7 +248,15 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    *int   `json:"index"`
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
@@ -226,6 +284,25 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 			chunk.Event, chunk.Detail = frame.Alpaca.Event, frame.Alpaca.Detail
 		}
 		if len(frame.Choices) > 0 {
+			for _, tc := range frame.Choices[0].Delta.ToolCalls {
+				i := len(callAt)
+				if tc.Index != nil {
+					i = *tc.Index
+				}
+				at, ok := callAt[i]
+				if !ok {
+					at = len(calls)
+					callAt[i] = at
+					calls = append(calls, ToolCall{Type: "function"})
+				}
+				if tc.ID != "" {
+					calls[at].ID = tc.ID
+				}
+				if tc.Function.Name != "" {
+					calls[at].Function.Name = tc.Function.Name
+				}
+				calls[at].Function.Arguments += tc.Function.Arguments
+			}
 			chunk.Content = frame.Choices[0].Delta.Content
 			if frame.Choices[0].FinishReason != nil {
 				chunk.FinishReason = *frame.Choices[0].FinishReason
@@ -254,6 +331,19 @@ func parseSSE(ctx context.Context, body io.Reader, onChunk func(Chunk) error) er
 		return fmt.Errorf("connection closed before the reply finished")
 	}
 
+	if len(calls) > 0 {
+		for i := range calls {
+			if calls[i].ID == "" {
+				calls[i].ID = fmt.Sprintf("call_%d", i)
+			}
+			if strings.TrimSpace(calls[i].Function.Arguments) == "" {
+				calls[i].Function.Arguments = "{}"
+			}
+		}
+		if err := onChunk(Chunk{ToolCalls: calls}); err != nil {
+			return err
+		}
+	}
 	return onChunk(Chunk{Done: true})
 }
 

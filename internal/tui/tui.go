@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
+	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/session"
@@ -67,6 +68,26 @@ type Model struct {
 	// Choices for a chat with no profile to remember them on (the demo).
 	effortChoice   string
 	noSearchChoice bool
+
+	// The agent (see agent.go): the folder the model works in and the system
+	// prompt that says so; models that said they cannot call tools; the calls
+	// of the turn in progress, the first running or waiting on a yes; the
+	// kinds of call the user said always yes to; and what the transcript
+	// shows for each tool turn run here.
+	work        *agent.Workspace
+	workPrompt  string
+	noTools     map[string]bool
+	pending     []agent.Plan
+	toolRunning bool
+	toolStopped bool
+	toolCancel  context.CancelFunc
+	toolStart   time.Time
+	// streamCalls are the tool calls of the reply streaming in.
+	streamCalls []client.ToolCall
+	agentGen    int
+	agentRounds int
+	allowed     map[string]bool
+	shown       map[uint64]shownTool
 
 	// installing is the model an install is fetching, while one runs;
 	// installCancel stops it.
@@ -368,6 +389,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, splashTick()
 
+	case toolDoneMsg:
+		return m, m.toolDone(msg)
+
 	case tickMsg:
 		if !m.streaming {
 			return m, nil
@@ -401,7 +425,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		if !m.streaming {
+		if !m.streaming && !m.toolRunning {
 			return m, nil
 		}
 		var cmd tea.Cmd

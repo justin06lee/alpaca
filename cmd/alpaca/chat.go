@@ -19,7 +19,7 @@ func runChat(args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), strings.TrimLeft(`
-alpaca chat — open the chat interface
+alpaca chat — open the chat interface, working in this folder
 
   --local              use the models on this machine
   --ollama URL         use an Ollama daemon's models instead of alpaca's engine
@@ -31,10 +31,15 @@ alpaca chat — open the chat interface
                        (over TLS unless it is a loopback or private IP)
   --tls                force TLS even on the local network
   --no-discovery       skip the mDNS scan
+  --no-tools           only talk: the model gets no access to this folder
 
 With nothing linked, chat uses the models on this machine. --local forces
 that even when a remote server is the default. Inside, /install fetches
 a model and /remove deletes one, on whichever machine you are chatting with.
+
+The model works in the folder chat was started in: it can read, list and
+search its files on its own, and asks before it writes or edits a file or
+runs a command. The files stay here even when the model runs elsewhere.
 
 `, "\n"))
 	}
@@ -47,12 +52,13 @@ a model and /remove deletes one, on whichever machine you are chatting with.
 	endpoint := fs.String("endpoint", "", "")
 	forceTLS := fs.Bool("tls", false, "")
 	noDiscovery := fs.Bool("no-discovery", false, "")
+	noTools := fs.Bool("no-tools", false, "")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
 	if *demo {
-		return runDemoChat(*model)
+		return runDemoChat(*model, *noTools)
 	}
 
 	wantLocal := wantsLocal(*local, *ollamaURL)
@@ -104,6 +110,9 @@ a model and /remove deletes one, on whichever machine you are chatting with.
 	}
 
 	ui := tui.New(connect, store, target.profiles, target.profile.Name, sess)
+	if err := workHere(ui, *noTools); err != nil {
+		return err
+	}
 	// Mouse cell motion is what makes the wheel scroll the transcript and
 	// drag-selection possible. The terminal's own click-drag selection is
 	// captured as a consequence, so the interface provides its own: drag to
@@ -153,7 +162,7 @@ func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 //
 // Sessions go to a throwaway directory rather than the real one: poking at a
 // demo should not leave fake conversations mixed in with genuine history.
-func runDemoChat(model string) error {
+func runDemoChat(model string, noTools bool) error {
 	c, stop, err := client.NewDemo()
 	if err != nil {
 		return err
@@ -179,10 +188,25 @@ func runDemoChat(model string) error {
 
 	profiles := &config.Profiles{Entries: map[string]*config.Profile{}}
 	ui := tui.New(tui.Connected(c), store, profiles, "demo", sess)
+	if err := workHere(ui, noTools); err != nil {
+		return err
+	}
 	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
 		return fmt.Errorf("chat interface: %w", err)
 	}
 	return ui.Err()
+}
+
+// workHere gives the model the folder chat was started in.
+func workHere(ui *tui.Model, noTools bool) error {
+	if noTools {
+		return nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("find the current folder: %w", err)
+	}
+	return ui.WithWorkspace(dir)
 }
 
 // demoSandbox points ALPACA_HOME at a throwaway directory so demo sessions

@@ -131,6 +131,7 @@ func demoChat(w http.ResponseWriter, r *http.Request) {
 		StreamOptions *struct {
 			IncludeUsage bool `json:"include_usage"`
 		} `json:"stream_options"`
+		Tools []Tool `json:"tools"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":{"message":"bad request"}}`, http.StatusBadRequest)
@@ -146,6 +147,17 @@ func demoChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply, searched := demoReply(prompt)
+	// Offered tools, the demo plays one short agent turn: a call, then an
+	// answer once its result comes back.
+	var call *ToolCall
+	if len(req.Tools) > 0 {
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role == RoleTool {
+			reply, searched = demoAfterTool(last.Content), false
+		} else if c, say := demoToolCall(prompt); c != nil {
+			call, reply, searched = c, say, false
+		}
+	}
 
 	ctrl := http.NewResponseController(w)
 	h := w.Header()
@@ -196,8 +208,15 @@ func demoChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	finish := "stop"
+	if call != nil {
+		emit(frame(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+			"tool_calls": []any{map[string]any{"index": 0, "id": "call_demo", "type": "function",
+				"function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments}}}}}}}))
+		finish = "tool_calls"
+	}
 	stop := frame(map[string]any{"choices": []any{
-		map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
+		map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}}})
 	if req.StreamOptions != nil && req.StreamOptions.IncludeUsage {
 		words := len(strings.Fields(reply))
 		stop["usage"] = map[string]any{
@@ -299,4 +318,36 @@ func demoReply(prompt string) (reply string, searched bool) {
 			"- mention **search** to see the web-search status line\n" +
 			"- press `ctrl+p` for models, `ctrl+s` for saved chats, `?` for keys", false
 	}
+}
+
+// demoToolCall picks the call a prompt would set off, and what the model
+// says before making it.
+func demoToolCall(prompt string) (*ToolCall, string) {
+	call := func(name, args string) *ToolCall {
+		return &ToolCall{ID: "call_demo", Type: "function", Function: ToolCallFunction{Name: name, Arguments: args}}
+	}
+	switch {
+	case hasWord(prompt, "create", "write", "make", "edit", "add"):
+		return call("write_file", `{"path":"hello-from-alpaca.txt","content":"Hello from alpaca.\n"}`),
+			"I'll create the file. "
+	case hasWord(prompt, "run", "test", "build", "command", "git"):
+		return call("run_command", `{"command":"ls -la"}`), "Let me run that. "
+	case hasWord(prompt, "look", "folder", "files", "project", "repo", "read", "find", "search", "what"):
+		return call("list_files", `{}`), "Let me look around. "
+	}
+	return nil, ""
+}
+
+// demoAfterTool answers once a call's result is back.
+func demoAfterTool(result string) string {
+	switch {
+	case strings.HasPrefix(result, "The user declined"):
+		return "Understood, I left it alone. What would you like instead?"
+	case strings.HasPrefix(result, "Wrote "):
+		return "Done: I created `hello-from-alpaca.txt` with a one-line greeting."
+	case strings.Contains(result, "[exit code"):
+		return "That ran. The listing above is what's in the folder."
+	}
+	lines := strings.Split(strings.TrimSpace(result), "\n")
+	return fmt.Sprintf("This folder has %d files. Ask me to read one, change something, or run a command.", len(lines))
 }

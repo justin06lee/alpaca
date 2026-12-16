@@ -731,22 +731,150 @@ func TestStreamKeepsProseCarriedInAToolCallFrame(t *testing.T) {
 	}
 }
 
-// The gateway does not implement tool-call passthrough; this pins the current
-// contract — a client-supplied tools field is dropped entirely rather than
-// half-forwarded — so future passthrough support has to change it deliberately.
-func TestClientSuppliedToolsAreDropped(t *testing.T) {
-	handler, seen := scriptedDaemon(t, answerTurn("hi"))
-	base := newSearchGateway(t, nil, handler)
+// clientCallTurn is a daemon reply that says a few words, then calls one of
+// the client's tools.
+func clientCallTurn(name, args string, words ...string) string {
+	var b strings.Builder
+	for _, word := range words {
+		fmt.Fprintf(&b, `{"message":{"role":"assistant","content":%q},"done":false}`+"\n", word)
+	}
+	fmt.Fprintf(&b, `{"message":{"role":"assistant","content":"","tool_calls":`+
+		`[{"id":"c1","function":{"name":%q,"arguments":%s}}]},"done":false}`+"\n", name, args)
+	b.WriteString(`{"message":{"content":""},"done":true,"done_reason":"stop"}` + "\n")
+	return b.String()
+}
+
+const readFileTool = `{"type":"function","function":{"name":"read_file","description":"read",` +
+	`"parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}`
+
+// A client's own tools reach the model, and a call to one comes back to the
+// client in OpenAI's streaming shape, prose before it included, instead of
+// being run or refused by the gateway.
+func TestClientToolCallsAreHandedBack(t *testing.T) {
+	handler, seen := scriptedDaemon(t, clientCallTurn("read_file", `{"path":"go.mod"}`, "Let ", "me look."))
+	base := newSearchGateway(t, newStubSearch(), handler)
 
 	resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
-		`{"model":"m","messages":[{"role":"user","content":"x"}],`+
-			`"tools":[{"type":"function","function":{"name":"my_tool"}}],"tool_choice":"auto"}`)
+		`{"model":"m","stream":true,"messages":[{"role":"user","content":"x"}],"tools":[`+readFileTool+`]}`)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	if _, has := (*seen)[0]["tools"]; has {
-		t.Error("client-supplied tools reached the daemon; passthrough is not implemented")
+	var content strings.Builder
+	var calls []wireToolCall
+	finish := ""
+	for _, ev := range sseEvents(t, resp.Body) {
+		if ev == "[DONE]" {
+			continue
+		}
+		var chunk chunkResponse
+		if err := json.Unmarshal([]byte(ev), &chunk); err != nil {
+			t.Fatalf("bad chunk %q: %v", ev, err)
+		}
+		for _, c := range chunk.Choices {
+			content.WriteString(c.Delta.Content)
+			calls = append(calls, c.Delta.ToolCalls...)
+			if c.FinishReason != nil {
+				finish = *c.FinishReason
+			}
+		}
+	}
+	if content.String() != "Let me look." {
+		t.Errorf("prose = %q", content.String())
+	}
+	if len(calls) != 1 || calls[0].ID != "c1" || calls[0].Function.Name != "read_file" || calls[0].Index == nil {
+		t.Fatalf("calls = %+v", calls)
+	}
+	var args string
+	if err := json.Unmarshal(calls[0].Function.Arguments, &args); err != nil || args != `{"path":"go.mod"}` {
+		t.Errorf("arguments = %s (%v), want the JSON-encoded string OpenAI sends", calls[0].Function.Arguments, err)
+	}
+	if finish != "tool_calls" {
+		t.Errorf("finish_reason = %q, want tool_calls", finish)
+	}
+	if len(*seen) != 1 {
+		t.Fatalf("daemon called %d times; the gateway must not run the client's tool", len(*seen))
+	}
+	tools, _ := json.Marshal((*seen)[0]["tools"])
+	for _, want := range []string{"read_file", searchToolName} {
+		if !strings.Contains(string(tools), want) {
+			t.Errorf("tools sent to the model lack %s: %s", want, tools)
+		}
+	}
+}
+
+// The client's answer to its tool call goes back to the model as a tool
+// turn tied to the call, and web_search false keeps the gateway's search out
+// while the client's tools stay in.
+func TestToolTurnsReachTheModel(t *testing.T) {
+	handler, seen := scriptedDaemon(t, answerTurn("done"))
+	base := newSearchGateway(t, newStubSearch(), handler)
+
+	resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+		`{"model":"m","web_search":false,"tools":[`+readFileTool+`],"messages":[`+
+			`{"role":"user","content":"x"},`+
+			`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function",`+
+			`"function":{"name":"read_file","arguments":"{\"path\":\"go.mod\"}"}}]},`+
+			`{"role":"tool","tool_call_id":"c1","content":"module x"}]}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := json.Marshal((*seen)[0])
+	for _, want := range []string{`"tool_name":"read_file"`, `"module x"`, `"arguments":{"path":"go.mod"}`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("request to the model lacks %s:\n%s", want, body)
+		}
+	}
+	if strings.Contains(string(body), searchToolName) {
+		t.Errorf("web_search false still offered the search tool:\n%s", body)
+	}
+}
+
+// A buffered reply carries the calls on its message.
+func TestBufferedReplyCarriesClientToolCalls(t *testing.T) {
+	handler, _ := scriptedDaemon(t, clientCallTurn("read_file", `{"path":"a"}`))
+	base := newSearchGateway(t, nil, handler)
+
+	resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+		`{"model":"m","messages":[{"role":"user","content":"x"}],"tools":[`+readFileTool+`]}`)
+	defer resp.Body.Close()
+	var out completionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Choices) != 1 || out.Choices[0].FinishReason != "tool_calls" ||
+		len(out.Choices[0].Message.ToolCalls) != 1 || out.Choices[0].Message.ToolCalls[0].Function.Name != "read_file" {
+		t.Fatalf("reply = %+v", out)
+	}
+}
+
+// A model that cannot call tools gets none, and the client hears why.
+func TestClientToolsWithheldFromAModelWithoutToolSupport(t *testing.T) {
+	var seen []map[string]any
+	daemon := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/show" {
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, body)
+		fmt.Fprint(w, answerTurn("hi"))
+	}
+	base := newSearchGateway(t, nil, daemon)
+	resp := do(t, http.MethodPost, base+"/v1/chat/completions", testKey,
+		`{"model":"m","stream":true,"messages":[{"role":"user","content":"x"}],"tools":[`+readFileTool+`]}`)
+	defer resp.Body.Close()
+	if _, has := seen[0]["tools"]; has {
+		t.Error("tools reached a model without tool support")
+	}
+	saw := false
+	for _, ev := range sseEvents(t, resp.Body) {
+		saw = saw || strings.Contains(ev, `"tools_unsupported"`)
+	}
+	if !saw {
+		t.Error("no tools_unsupported event")
 	}
 }
 

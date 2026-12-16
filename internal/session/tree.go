@@ -168,7 +168,7 @@ func (s *Session) treeSound() bool {
 		return false
 	}
 	for i, id := range ids {
-		if s.Tree[id].Msg != s.Messages[i] {
+		if !sameMessage(s.Tree[id].Msg, s.Messages[i]) {
 			return false
 		}
 	}
@@ -409,4 +409,17 @@ func remove(list []string, drop string) []string {
 		}
 	}
 	return out
+}
+
+// sameMessage compares two messages field by field, tool calls included.
+func sameMessage(a, b client.Message) bool {
+	if a.Role != b.Role || a.Content != b.Content || a.ToolCallID != b.ToolCallID || len(a.ToolCalls) != len(b.ToolCalls) {
+		return false
+	}
+	for i := range a.ToolCalls {
+		if a.ToolCalls[i] != b.ToolCalls[i] {
+			return false
+		}
+	}
+	return true
 }

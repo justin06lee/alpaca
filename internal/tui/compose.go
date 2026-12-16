@@ -183,9 +183,9 @@ func (m *Model) syncInput() {
 // renderComposer frames the input, or a stop hint while the model is talking.
 func (m *Model) renderComposer(width int) string {
 	frame := styleComposer
-	if m.editFrom >= 0 {
+	if m.editFrom >= 0 || m.asking() {
 		frame = styleComposerEditing
-	} else if !m.streaming {
+	} else if !m.busy() {
 		frame = styleComposerActive
 	}
 	// The border eats two columns and the padding two more, so the text gets
@@ -200,9 +200,17 @@ func (m *Model) renderComposer(width int) string {
 	}
 	frameWidth := inner + 2
 
-	if m.streaming {
-		body := m.spinner.View() + " " + styleMuted.Render(m.thinkingLabel()+
-			strings.Repeat(" ", maxInt(0, inner-lipgloss.Width(m.thinkingLabel())-2)))
+	if m.asking() {
+		// The question takes the composer's place, where the eye already is.
+		return frame.Width(frameWidth).Render(m.approvalBody(inner) + "\n\n" + m.controlsRow(inner))
+	}
+	if m.busy() {
+		label := m.thinkingLabel()
+		if m.toolRunning {
+			label = truncate(m.toolLabel(), maxInt(8, inner-2))
+		}
+		body := m.spinner.View() + " " + styleMuted.Render(label+
+			strings.Repeat(" ", maxInt(0, inner-lipgloss.Width(label)-2)))
 		return frame.Width(frameWidth).Render(body + "\n" +
 			styleFaint.Render("esc to stop") + "\n\n" + m.controlsRow(inner))
 	}

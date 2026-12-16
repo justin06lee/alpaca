@@ -55,6 +55,24 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.viewAttach >= 0 || m.viewMsg >= 0 {
 		return m, m.handlePopupKey(msg)
 	}
+	// A tool call waiting on a yes holds the keyboard, scrolling aside, so
+	// the answer cannot be typed into the composer by mistake.
+	if m.asking() {
+		switch msg.Type {
+		case tea.KeyPgUp:
+			m.viewport.PageUp()
+		case tea.KeyPgDown:
+			m.viewport.PageDown()
+		case tea.KeyCtrlU:
+			m.viewport.HalfPageUp()
+		case tea.KeyCtrlD:
+			m.viewport.HalfPageDown()
+		default:
+			m.leaveControls()
+			return m, m.handleApprovalKey(msg)
+		}
+		return m, nil
+	}
 	if m.attachFocus >= 0 {
 		return m.handleChipKey(msg)
 	}
@@ -75,7 +93,7 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// here rather than fed to the textarea: oversized ones become chips, and
 	// even small ones need their carriage returns normalised.
 	if msg.Paste && msg.Type == tea.KeyRunes {
-		if m.streaming {
+		if m.busy() {
 			return m, nil
 		}
 		return m, m.handlePaste(string(msg.Runes))
@@ -84,6 +102,10 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 
 	case tea.KeyEsc:
+		if m.toolRunning {
+			m.stopTool()
+			return m, nil
+		}
 		if m.streaming {
 			m.stopStream()
 			return m, nil
@@ -112,13 +134,13 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyDown:
 		// Down from the bottom of the text, or while a reply streams in its
 		// place, steps onto the controls at the composer's foot.
-		if m.streaming || m.atLastInputRow() {
+		if m.busy() || m.atLastInputRow() {
 			m.focusControls(0)
 			return m, nil
 		}
 
 	case tea.KeyEnter:
-		if m.streaming {
+		if m.busy() {
 			return m, nil // the composer is not accepting input right now
 		}
 		return m, m.send()
@@ -177,7 +199,7 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.streaming {
+	if m.busy() {
 		return m, nil
 	}
 
