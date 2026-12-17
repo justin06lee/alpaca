@@ -128,6 +128,8 @@ type Model struct {
 	mode     pickerKind
 	pick     picker
 	showHelp bool
+	// settings is the open /settings panel, or nil.
+	settings *settingsPanel
 
 	// attachments hold oversized pastes and dropped-in images out of the
 	// composer text until send; each shows as a chip above the input.
@@ -343,6 +345,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case removeDoneMsg:
 		return m, m.handleRemoveDone(msg)
+
+	case settingsLoadedMsg:
+		return m, m.handleSettingsLoaded(msg)
+
+	case settingsSavedMsg:
+		return m, m.handleSettingsSaved(msg)
 
 	case graphSumMsg:
 		return m, m.handleGraphSum(msg)
@@ -591,6 +599,8 @@ func (m *Model) viewFrame() string {
 	switch {
 	case m.showHelp:
 		return m.helpOverlay(base)
+	case m.settings != nil:
+		return m.settingsOverlay(base)
 	case m.mode == pickerModel, m.mode == pickerGraphModel:
 		return m.modelPopover(base)
 	case m.mode == pickerSession:

@@ -37,6 +37,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showHelp = false
 		return m, nil
 	}
+	if m.settings != nil {
+		return m, m.handleSettingsKey(msg)
+	}
 	if m.mode != pickerNone {
 		return m.handlePickerKey(msg)
 	}
@@ -264,6 +267,15 @@ const wheelStep = 3
 // than press is what lets one button serve both.
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	if !m.splashDone || m.showHelp {
+		return nil
+	}
+	if m.settings != nil {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.settings.move(-1)
+		case tea.MouseButtonWheelDown:
+			m.settings.move(1)
+		}
 		return nil
 	}
 	if m.graphOpen && m.mode == pickerNone {

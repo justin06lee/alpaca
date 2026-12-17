@@ -77,6 +77,9 @@ func (m *Model) runSlash(line string) tea.Cmd {
 	case "stats", "info":
 		return m.stats()
 
+	case "settings", "config", "set":
+		return m.openSettings(rest)
+
 	default:
 		return m.setStatus(fmt.Sprintf("unknown command /%s — try /help", command), true)
 	}
