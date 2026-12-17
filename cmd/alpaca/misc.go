@@ -37,6 +37,8 @@ alpaca ask — one-shot question, answer printed to stdout
   --model NAME     model to use (default: the server's first, or the local one)
   --system TEXT    system prompt
   --temperature N  sampling temperature
+  --set KEY=VALUE  a llama.cpp setting for this run, like --set ctx=32768
+                   (repeatable; alpaca config lists them)
 
 With nothing linked, ask uses the models on this machine.
 
@@ -48,6 +50,8 @@ With nothing linked, ask uses the models on this machine.
 	model := fs.String("model", "", "")
 	system := fs.String("system", "", "")
 	temperature := fs.Float64("temperature", -1, "")
+	sets := setFlag{}
+	fs.Var(sets, "set", "")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -62,7 +66,7 @@ With nothing linked, ask uses the models on this machine.
 		return err
 	}
 
-	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, *model, buildVersion(), client.Options{})
+	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, *model, buildVersion(), client.Options{}, sets)
 	if err != nil {
 		return err
 	}
@@ -191,7 +195,7 @@ With nothing linked, models lists this machine's.
 		return listStore(os.Stdout)
 	}
 
-	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, "", buildVersion(), client.Options{})
+	target, c, stop, err := connectNow(*profileName, wantLocal, *ollamaURL, "", buildVersion(), client.Options{}, nil)
 	if err != nil {
 		return err
 	}

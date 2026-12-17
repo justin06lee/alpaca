@@ -17,6 +17,7 @@ import (
 	"github.com/justin06lee/alpaca/internal/gguf/gguftest"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/settings"
 )
 
 // The test binary doubles as a fake llama-server: the manager runs it with
@@ -98,6 +99,7 @@ func fakeServer(args []string) {
 			Messages    []map[string]any `json:"messages"`
 			Tools       []any            `json:"tools"`
 			Temperature *float64         `json:"temperature"`
+			MinP        *float64         `json:"min_p"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		if embeddings {
@@ -124,6 +126,15 @@ func fakeServer(args []string) {
 			reply := fmt.Sprintf("roles=%d", len(req.Messages))
 			if req.Temperature != nil {
 				reply += fmt.Sprintf(" temp=%.1f", *req.Temperature)
+			}
+			if req.MinP != nil {
+				reply += fmt.Sprintf(" min_p=%.2f", *req.MinP)
+			}
+			if ctx := flagValue(args, "--ctx-size"); ctx != "8192" {
+				reply += " ctx=" + ctx
+			}
+			if v := flagValue(args, "--cache-type-k"); v != "" {
+				reply += " ctk=" + v
 			}
 			if last["role"] == "tool" {
 				reply += " tool_call_id=" + fmt.Sprint(last["tool_call_id"])
@@ -240,7 +251,7 @@ func TestChatAppliesModelDefaultsAndSystemPrompt(t *testing.T) {
 	mod, _ := m.Store().Get("chat")
 	temp := 0.3
 	req, err := translate(ollama.ChatRequest{Model: "chat", Messages: []ollama.Message{{Role: "user", Content: "x"}}},
-		withParams(mod, models.Params{Temperature: &temp, System: "be brief", Stop: []string{"<|im_end|>"}}))
+		withParams(mod, models.Params{Temperature: &temp, System: "be brief", Stop: []string{"<|im_end|>"}}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +265,7 @@ func TestChatAppliesModelDefaultsAndSystemPrompt(t *testing.T) {
 	mine := 0.9
 	req, _ = translate(ollama.ChatRequest{Model: "chat", Options: &ollama.Options{Temperature: &mine},
 		Messages: []ollama.Message{{Role: "system", Content: "mine"}, {Role: "user", Content: "x"}}},
-		withParams(mod, models.Params{Temperature: &temp, System: "be brief"}))
+		withParams(mod, models.Params{Temperature: &temp, System: "be brief"}), nil)
 	if *req.Temperature != 0.9 || len(req.Messages) != 2 || req.Messages[0].Content != "mine" {
 		t.Errorf("request settings were overridden: %+v", req)
 	}
@@ -404,16 +415,93 @@ func TestVersion(t *testing.T) {
 }
 
 func TestContextIsCapped(t *testing.T) {
+	ctxOf := func(m *Manager, mod *models.Model) int {
+		t.Helper()
+		mod.Files = []string{"x.gguf"}
+		l, err := m.plan(mod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.ctx
+	}
 	m := New(Options{})
-	if got := m.contextFor(&models.Model{ContextLength: 524288}); got != DefaultContext {
+	if got := ctxOf(m, &models.Model{ContextLength: 524288}); got != DefaultContext {
 		t.Errorf("huge model ctx = %d", got)
 	}
-	if got := m.contextFor(&models.Model{ContextLength: 2048}); got != 2048 {
+	if got := ctxOf(m, &models.Model{ContextLength: 2048}); got != 2048 {
 		t.Errorf("small model ctx = %d", got)
 	}
 	m = New(Options{Context: 32768})
-	if got := m.contextFor(&models.Model{ContextLength: 524288}); got != 32768 {
+	if got := ctxOf(m, &models.Model{ContextLength: 524288}); got != 32768 {
 		t.Errorf("configured ctx = %d", got)
+	}
+	m = New(Options{Session: map[string]string{"ctx-size": "0"}})
+	if got := ctxOf(m, &models.Model{ContextLength: 524288}); got != 0 {
+		t.Errorf("ctx-size 0 should ask for the model's full window, got %d", got)
+	}
+}
+
+// Settings reach llama-server: load ones as flags, request ones in the
+// body, and a model restarts when its load settings change.
+func TestSettingsReachTheEngine(t *testing.T) {
+	m := newManager(t, time.Minute)
+	store := settings.Open(filepath.Join(t.TempDir(), "settings.json"))
+	m.opts.Settings = store
+	chat := func() string {
+		t.Helper()
+		var text strings.Builder
+		err := m.Chat(context.Background(), ollama.ChatRequest{Model: "chat", Messages: []ollama.Message{{Role: "user", Content: "x"}}},
+			func(c ollama.Chunk) error { text.WriteString(c.Content); return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text.String()
+	}
+	set := func(model, key, value string) {
+		t.Helper()
+		if _, err := store.Update(func(f *settings.File) error { _, err := f.Set(model, key, value); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := chat(); strings.Contains(got, "min_p") || strings.Contains(got, "ctk=") {
+		t.Fatalf("settings sent before any were set: %q", got)
+	}
+	set("", "min-p", "0.1")
+	set("", "temperature", "0.5")
+	if got := chat(); !strings.Contains(got, "min_p=0.10") || !strings.Contains(got, "temp=0.5") {
+		t.Errorf("request settings not sent: %q", got)
+	}
+	pidOf := func() int {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.procs["chat"].cmd.Process.Pid
+	}
+	pid := pidOf()
+
+	// A request setting leaves the running model alone.
+	set("chat", "temperature", "0.2")
+	if got := chat(); !strings.Contains(got, "temp=0.2") {
+		t.Errorf("this model's value did not beat the all-models one: %q", got)
+	}
+	if pidOf() != pid {
+		t.Error("a request setting restarted the model")
+	}
+
+	// A load setting restarts it with the new flags.
+	set("chat", "cache-type-k", "q8_0")
+	set("chat", "ctx", "4096")
+	if got := chat(); !strings.Contains(got, "ctk=q8_0") || !strings.Contains(got, "ctx=4096") {
+		t.Errorf("load settings not applied: %q", got)
+	}
+	if pidOf() == pid {
+		t.Error("the model was not restarted for a load setting")
+	}
+
+	// The session beats them all.
+	m.opts.Session = map[string]string{"temperature": "1.5"}
+	if got := chat(); !strings.Contains(got, "temp=1.5") {
+		t.Errorf("session value ignored: %q", got)
 	}
 }
 
@@ -541,15 +629,15 @@ func sorted(s []string) []string {
 
 func TestTranslateEffort(t *testing.T) {
 	mod := &models.Model{Name: "m"}
-	off, _ := translate(ollama.ChatRequest{Effort: "none", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	off, _ := translate(ollama.ChatRequest{Effort: "none", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod, nil)
 	if off.ReasoningEffort != "none" || off.ChatTemplateKwargs["enable_thinking"] != false {
 		t.Errorf("off = %+v", off)
 	}
-	high, _ := translate(ollama.ChatRequest{Effort: "high", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	high, _ := translate(ollama.ChatRequest{Effort: "high", Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod, nil)
 	if high.ReasoningEffort != "high" || high.ChatTemplateKwargs != nil {
 		t.Errorf("high = %+v", high)
 	}
-	auto, _ := translate(ollama.ChatRequest{Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod)
+	auto, _ := translate(ollama.ChatRequest{Messages: []ollama.Message{{Role: "user", Content: "x"}}}, mod, nil)
 	if auto.ReasoningEffort != "" || auto.ChatTemplateKwargs != nil {
 		t.Errorf("auto = %+v", auto)
 	}

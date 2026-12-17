@@ -19,6 +19,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -107,27 +109,74 @@ var ErrNotGGUF = errors.New("not a GGUF file")
 
 // Read parses a GGUF header from r.
 func Read(r io.Reader) (Info, error) {
+	info, _, err := read(r, false)
+	return info, err
+}
+
+// Detail is everything in a header worth showing a person: every metadata
+// value, and what the tensors are made of.
+type Detail struct {
+	// Metadata is every key, sorted, with its value as text. Arrays are
+	// summarised by their length and element type; the chat template is
+	// left out, being Info.ChatTemplate.
+	Metadata []KV
+	// Tensors counts the tensors and parameters of each storage type.
+	Tensors []TensorType
+	// TensorCount is how many tensors there are in all.
+	TensorCount int
+	// Blocks is the number of repeating layers (blk.N).
+	Blocks int
+}
+
+// KV is one metadata entry.
+type KV struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// TensorType is how much of a model is stored one way.
+type TensorType struct {
+	Type    string `json:"type"`
+	Tensors int    `json:"tensors"`
+	Params  uint64 `json:"params"`
+}
+
+// InspectFile reads a header in full, for describing a model to a person.
+func InspectFile(path string) (Info, *Detail, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Info{}, nil, err
+	}
+	defer f.Close()
+	info, detail, err := read(f, true)
+	if err != nil {
+		return Info{}, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return info, detail, nil
+}
+
+func read(r io.Reader, full bool) (Info, *Detail, error) {
 	rd := &reader{r: bufio.NewReaderSize(r, 1<<16)}
 
 	if m := rd.u32(); rd.err != nil || m != magic {
 		if rd.err != nil && !errors.Is(rd.err, io.EOF) && !errors.Is(rd.err, io.ErrUnexpectedEOF) {
-			return Info{}, rd.err
+			return Info{}, nil, rd.err
 		}
-		return Info{}, ErrNotGGUF
+		return Info{}, nil, ErrNotGGUF
 	}
 	var info Info
 	info.Version = rd.u32()
 	if rd.err == nil && (info.Version < 2 || info.Version > 3) {
 		// Version 1 used 32-bit counts and has not been written since 2023.
-		return Info{}, fmt.Errorf("unsupported GGUF version %d", info.Version)
+		return Info{}, nil, fmt.Errorf("unsupported GGUF version %d", info.Version)
 	}
 	tensors := rd.u64()
 	kvs := rd.u64()
 	if rd.err != nil {
-		return Info{}, rd.fail()
+		return Info{}, nil, rd.fail()
 	}
 	if kvs > maxKVCount || tensors > maxTensors {
-		return Info{}, errors.New("GGUF header counts are implausibly large")
+		return Info{}, nil, errors.New("GGUF header counts are implausibly large")
 	}
 
 	values := map[string]any{}
@@ -135,38 +184,58 @@ func Read(r io.Reader) (Info, error) {
 		key := rd.str()
 		typ := rd.u32()
 		if rd.err != nil {
-			return Info{}, rd.fail()
+			return Info{}, nil, rd.fail()
 		}
-		v := rd.value(typ, interesting(key))
+		v := rd.value(typ, full || interesting(key))
 		if rd.err != nil {
-			return Info{}, rd.fail()
+			return Info{}, nil, rd.fail()
 		}
 		if v != nil {
 			values[key] = v
 		}
 	}
 
-	var params uint64
+	var (
+		params uint64
+		byType = map[uint32]*TensorType{}
+		blocks = map[string]bool{}
+	)
 	for i := uint64(0); i < tensors; i++ {
-		rd.skipString()
+		if full {
+			if name := rd.str(); strings.HasPrefix(name, "blk.") {
+				n, _, _ := strings.Cut(strings.TrimPrefix(name, "blk."), ".")
+				blocks[n] = true
+			}
+		} else {
+			rd.skipString()
+		}
 		dims := rd.u32()
 		if rd.err == nil && dims > maxDimensions {
-			return Info{}, fmt.Errorf("tensor with %d dimensions", dims)
+			return Info{}, nil, fmt.Errorf("tensor with %d dimensions", dims)
 		}
 		count := uint64(1)
 		for d := uint32(0); d < dims; d++ {
 			n := rd.u64()
 			if n != 0 && count > math.MaxUint64/n {
-				return Info{}, errors.New("tensor shape overflows")
+				return Info{}, nil, errors.New("tensor shape overflows")
 			}
 			count *= n
 		}
-		rd.u32() // element type
+		typ := rd.u32()
 		rd.u64() // data offset
 		if rd.err != nil {
-			return Info{}, rd.fail()
+			return Info{}, nil, rd.fail()
 		}
 		params += count
+		if full {
+			t := byType[typ]
+			if t == nil {
+				t = &TensorType{Type: TypeName(typ)}
+				byType[typ] = t
+			}
+			t.Tensors++
+			t.Params += count
+		}
 	}
 	info.ParameterCount = params
 
@@ -202,7 +271,22 @@ func Read(r io.Reader) (Info, error) {
 	if n, ok := asInt(values["general.sampling.top_k"]); ok {
 		info.TopK = &n
 	}
-	return info, nil
+	if !full {
+		return info, nil, nil
+	}
+	detail := &Detail{TensorCount: int(tensors), Blocks: len(blocks)}
+	for _, t := range byType {
+		detail.Tensors = append(detail.Tensors, *t)
+	}
+	sort.Slice(detail.Tensors, func(i, j int) bool { return detail.Tensors[i].Params > detail.Tensors[j].Params })
+	for k, v := range values {
+		if k == "tokenizer.chat_template" {
+			continue
+		}
+		detail.Metadata = append(detail.Metadata, KV{Key: k, Value: describe(v)})
+	}
+	sort.Slice(detail.Metadata, func(i, j int) bool { return detail.Metadata[i].Key < detail.Metadata[j].Key })
+	return info, detail, nil
 }
 
 // interesting reports whether a key's value is worth keeping. Everything else
@@ -437,12 +521,15 @@ func (rd *reader) value(typ uint32, keep bool) any {
 		}
 		if size := scalarSize(elem); size > 0 {
 			rd.skip(size * count)
+		} else {
+			for j := uint64(0); j < count && rd.err == nil; j++ {
+				rd.value(elem, false)
+			}
+		}
+		if !keep || rd.err != nil {
 			return nil
 		}
-		for j := uint64(0); j < count && rd.err == nil; j++ {
-			rd.value(elem, false)
-		}
-		return nil
+		return arraySummary{elem: elem, count: count}
 	}
 	if typ == typeString {
 		if !keep {
@@ -485,4 +572,60 @@ func (rd *reader) value(typ uint32, keep bool) any {
 		return math.Float64frombits(binary.LittleEndian.Uint64(raw))
 	}
 	return nil
+}
+
+// arraySummary stands for an array that was skipped rather than decoded.
+type arraySummary struct {
+	elem  uint32
+	count uint64
+}
+
+var valueTypeNames = map[uint32]string{
+	typeUint8: "u8", typeInt8: "i8", typeUint16: "u16", typeInt16: "i16", typeUint32: "u32",
+	typeInt32: "i32", typeFloat32: "f32", typeBool: "bool", typeString: "string",
+	typeArray: "array", typeUint64: "u64", typeInt64: "i64", typeFloat64: "f64",
+}
+
+// describe renders a metadata value as text.
+func describe(v any) string {
+	switch x := v.(type) {
+	case arraySummary:
+		return "[" + strconv.FormatUint(x.count, 10) + " × " + valueTypeNames[x.elem] + "]"
+	case string:
+		x = strings.ReplaceAll(x, "\n", " ")
+		if r := []rune(x); len(r) > 120 {
+			return string(r[:119]) + "…"
+		}
+		return x
+	case float32:
+		return formatFloat(float64(x))
+	case float64:
+		return formatFloat(x)
+	}
+	return fmt.Sprint(v)
+}
+
+// tensorTypes are ggml's storage types, by number.
+var tensorTypes = map[uint32]string{
+	0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1",
+	10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K",
+	16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S",
+	22: "IQ2_S", 23: "IQ4_XS", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",
+	29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4",
+}
+
+// TypeName names a ggml tensor type.
+func TypeName(t uint32) string {
+	if name, ok := tensorTypes[t]; ok {
+		return name
+	}
+	return "type " + strconv.FormatUint(uint64(t), 10)
+}
+
+// formatFloat writes whole numbers whole, and others to six figures.
+func formatFloat(f float64) string {
+	if f == math.Trunc(f) && math.Abs(f) < 1e15 {
+		return strconv.FormatFloat(f, 'f', 0, 64)
+	}
+	return strconv.FormatFloat(f, 'g', 6, 64)
 }

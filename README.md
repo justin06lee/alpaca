@@ -20,11 +20,22 @@ Build alpaca and put it on your PATH (see
 make install
 ```
 
-Then install a model. alpaca runs models itself, with
+Then run a model. alpaca runs models itself, with
 [llama.cpp](https://github.com/ggml-org/llama.cpp); the first model you install
 fetches that engine too:
 
 ```sh
+alpaca run qwen3-8b
+```
+
+That installs the model if it is missing — with a progress bar — and opens the
+chat on it. The names come from the
+[model catalogue](https://justin06lee.github.io/alpaca), a list of GGUF builds
+gathered from Hugging Face with the command for each. `alpaca install` fetches
+without chatting, from anywhere:
+
+```sh
+alpaca install qwen3-8b                   # from the catalogue
 alpaca install llama3.2                   # from Ollama's library
 alpaca install hf:bartowski/Qwen3-8B-GGUF  # from Hugging Face
 alpaca install --from-ollama              # whatever Ollama already has here
@@ -97,7 +108,8 @@ poking at it never mixes fake conversations into your real history.
 
 | You type | What happens |
 | --- | --- |
-| `llama3.2`, `qwen3:8b`, `nanbeige/Nanbeige4.3-3B:bf16` | Ollama naming. Linked from `~/.ollama` if Ollama has it, otherwise downloaded from Ollama's registry — no daemon either way |
+| `qwen3-8b`, `qwen3-8b:q8_0` | A name from the [catalogue](https://justin06lee.github.io/alpaca): its Hugging Face weights at the default quantization, or the one named. Installed under that name |
+| `llama3.2`, `qwen3:8b`, `nanbeige/Nanbeige4.3-3B:bf16` | Ollama naming, for a name the catalogue does not have. Linked from `~/.ollama` if Ollama has it, otherwise downloaded from Ollama's registry — no daemon either way |
 | `hf:owner/repo` | A Hugging Face GGUF repository. Picks `Q4_K_M` (then the nearest sensible quantization) |
 | `hf:owner/repo:Q8_0` | That quantization. `hf.co/owner/repo:Q8_0` and a `huggingface.co` link work too |
 | `hf:owner/repo/path/file.gguf` | That exact file |
@@ -131,7 +143,20 @@ whichever machine you are chatting with, so a laptop linked to a desktop
 installs onto the desktop. A chat with no model yet switches to the one just
 installed.
 
-`alpaca models` lists what is installed, and where it came from.
+`alpaca models` lists what is installed, and where it came from;
+`alpaca show <model>` takes one apart — architecture, layers, tensor types,
+the GGUF header, its settings and the exact `llama-server` command it runs
+with (`--template` prints its chat template, `--json` everything).
+
+### The catalogue
+
+[justin06lee.github.io/alpaca](https://justin06lee.github.io/alpaca) lists the
+most downloaded GGUF builds from ggml-org, the labs' own accounts, unsloth,
+bartowski and lmstudio-community — one entry per model, with its sizes, what it
+can do (tools, thinking, vision), every quantization and the command for each.
+`go run ./cmd/catalog` gathers it; CI refreshes it daily and publishes the site
+from `site/`. alpaca fetches the list only to look up a name you asked to
+install, and keeps it for a day.
 
 ### The engine
 
@@ -147,7 +172,32 @@ Vulkan `llama-server` to use a GPU there.
 One chat model and one embedding model are loaded at a time; a model idle for
 five minutes is unloaded, and quitting stops everything alpaca started.
 
-| Setting | Default | |
+### Settings
+
+Every llama.cpp knob worth having is a named setting: context and KV cache,
+GPU layers and splits, threads, every sampler, repetition penalties and DRY,
+reasoning budget, RoPE and YaRN, speculative decoding with a draft model —
+about 75 in all, each checked before it is saved.
+
+```sh
+alpaca config                             # every setting, grouped, and where its value comes from
+alpaca config get min-p                   # one, explained
+alpaca config set temperature 0.6         # for every model
+alpaca config set ctx 32768 cache-type-k=q8_0 --model qwen3-8b
+alpaca config unset temperature
+alpaca chat --set temperature=0.2         # this session only (also ask, run, serve)
+```
+
+A value set for one model beats the all-models one, which beats the model's
+own recommendation (from its GGUF or Modelfile), which beats llama.cpp's
+default; `--set` beats them all for one run. Load settings restart the model
+on its next reply; sampling settings apply to the next reply. `extra-args`
+passes any other `llama-server` flag through, except those that would undo
+the engine's privacy — its address, key, tools, web UI or downloads. In a
+chat, `/settings` opens the same list as a panel; settings live in
+`settings.json`, and a linked server's are changed with `--profile`.
+
+| Older setting | Default | |
 | --- | --- | --- |
 | `alpaca serve --ctx N` / `ALPACA_CTX` | 8192 | context window in tokens (never more than the model supports) |
 | `alpaca serve --keep-alive 10m` / `ALPACA_KEEP_ALIVE` | `5m` | how long an idle model stays loaded; `-1s` keeps it forever |
@@ -464,7 +514,10 @@ thinking off for any model with a thinking switch.
 
 Slash commands do the same things, plus `/search <query>` when the server has
 search enabled: `/model`, `/new`, `/sessions`, `/system`, `/retry`, `/copy`,
-`/clear`, `/search`, `/graph`, `/stats`, `/help`, `/quit`.
+`/clear`, `/search`, `/graph`, `/stats`, `/help`, `/quit`. `/settings` opens
+llama.cpp's settings for the chat's model (`tab` switches to all models): `↑`/`↓`
+or `j`/`k` move, `enter` edits a value or lays out its choices, `x` clears it,
+and `/` narrows the list.
 
 `/system <text>` sets the system prompt. It is remembered for that server, so
 every new chat there starts with it — the transcript says so at the top — until
@@ -571,6 +624,8 @@ where you left off.
 ## Commands
 
 ```
+alpaca run <model>            install a model if it is missing, then chat with it
+alpaca run <model> "question" same, but answer once and exit
 alpaca install <model>        install a model (see Models), and the engine with it
 alpaca install engine         install llama.cpp, the engine that runs models
 alpaca install search         install web search: a private SearXNG, run when needed
@@ -586,6 +641,8 @@ alpaca link <connect-string>  save a server (also reads stdin)
 alpaca ask "question"         one-shot answer on stdout
 alpaca ask --local "question" same, with the models on this machine
 alpaca models                 list models on the linked server, or this machine
+alpaca show <model>           everything about a model, and how it runs
+alpaca config                 llama.cpp's settings: list, get, set, unset, reset
 alpaca status                 show the engine, the models, and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network

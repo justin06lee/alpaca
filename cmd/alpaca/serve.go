@@ -49,6 +49,8 @@ alpaca serve — publish the models on this machine as a networked API
                     less if the model's own is smaller)
   --keep-alive DUR  how long an idle model stays loaded (default 5m; -1s
                     keeps it loaded until serve stops)
+  --set KEY=VALUE   a llama.cpp setting while serve runs, like --set
+                    n-gpu-layers=all (repeatable; alpaca config lists them)
   --ollama URL      serve an Ollama daemon's models instead of running them
                     with alpaca's own engine
   --name NAME       friendly name shown to clients (default: this hostname)
@@ -81,6 +83,8 @@ alpaca serve — publish the models on this machine as a networked API
 	ollamaURL := fs.String("ollama", "", "")
 	ctxSize := fs.Int("ctx", 0, "")
 	keepAlive := fs.Duration("keep-alive", 0, "")
+	sets := setFlag{}
+	fs.Var(sets, "set", "")
 	name := fs.String("name", "", "")
 	// The empty default means "leave the persisted choice alone", so clearing
 	// needs an explicit --model "" — detected via fs.Visit below.
@@ -148,7 +152,7 @@ alpaca serve — publish the models on this machine as a networked API
 
 	// --- models -----------------------------------------------------------
 
-	backend, backendVersion, closeBackend, err := serveBackend(*ollamaURL, *ctxSize, *keepAlive, fs, log)
+	backend, backendVersion, closeBackend, err := serveBackend(*ollamaURL, *ctxSize, *keepAlive, sets, fs, log)
 	if err != nil {
 		return err
 	}
@@ -387,11 +391,11 @@ alpaca serve — publish the models on this machine as a networked API
 // given, and alpaca's own engine otherwise. The flags that only mean
 // something to the engine are refused alongside --ollama rather than quietly
 // ignored.
-func serveBackend(ollamaURL string, ctxSize int, keepAlive time.Duration, fs *flag.FlagSet, log *slog.Logger) (server.Backend, string, func(), error) {
+func serveBackend(ollamaURL string, ctxSize int, keepAlive time.Duration, sets setFlag, fs *flag.FlagSet, log *slog.Logger) (server.Backend, string, func(), error) {
 	if ollamaURL != "" {
 		var engineOnly []string
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "ctx" || f.Name == "keep-alive" {
+			if f.Name == "ctx" || f.Name == "keep-alive" || f.Name == "set" {
 				engineOnly = append(engineOnly, "--"+f.Name)
 			}
 		})
@@ -419,7 +423,7 @@ func serveBackend(ollamaURL string, ctxSize int, keepAlive time.Duration, fs *fl
 	if err != nil {
 		return nil, "", nil, err
 	}
-	opts := engineOptions(binary, store, log)
+	opts := engineOptions(binary, store, log, sets)
 	if ctxSize < 0 {
 		return nil, "", nil, fmt.Errorf("--ctx must be positive")
 	}

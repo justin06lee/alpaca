@@ -15,6 +15,7 @@ import (
 	"github.com/justin06lee/alpaca/internal/engine"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/settings"
 )
 
 // localProfileID is the stable id of the on-this-machine profile. Ids minted
@@ -58,6 +59,8 @@ type target struct {
 	// For a local target run by alpaca's engine, set by prepare.
 	engineBinary string
 	store        *models.Store
+	// session is --set: settings for this run of the engine only.
+	session map[string]string
 }
 
 // resolveTarget decides between a linked server and this machine.
@@ -155,7 +158,7 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 		}
 		local.Backend = daemon
 	} else {
-		mgr := engine.New(engineOptions(t.engineBinary, t.store, nil))
+		mgr := engine.New(engineOptions(t.engineBinary, t.store, nil, t.session))
 		local.Backend, local.Close = mgr, mgr.Close
 	}
 	stopBackend := local.Close
@@ -175,16 +178,21 @@ func (t *target) dial(ctx context.Context, ollamaURL, model, version string, opt
 	return c, stop, nil
 }
 
-// engineOptions configures the engine from the environment: ALPACA_CTX for
-// the context window, ALPACA_KEEP_ALIVE for how long an idle model stays
+// engineOptions configures the engine: the settings saved with `alpaca
+// config`, the session's --set values, and from the environment ALPACA_CTX
+// for the context window, ALPACA_KEEP_ALIVE for how long an idle model stays
 // loaded, and ALPACA_GPU_LAYERS to limit GPU offload.
-func engineOptions(binary string, store *models.Store, log *slog.Logger) engine.Options {
+func engineOptions(binary string, store *models.Store, log *slog.Logger, session map[string]string) engine.Options {
 	opts := engine.Options{
 		Binary:    binary,
 		Store:     store,
 		Logger:    log,
 		UserAgent: "alpaca/" + buildVersion(),
 		GPULayers: os.Getenv("ALPACA_GPU_LAYERS"),
+		Session:   session,
+	}
+	if st, err := settings.OpenDefault(); err == nil {
+		opts.Settings = st
 	}
 	if n, err := strconv.Atoi(os.Getenv("ALPACA_CTX")); err == nil && n > 0 {
 		opts.Context = n
@@ -197,9 +205,12 @@ func engineOptions(binary string, store *models.Store, log *slog.Logger) engine.
 
 // connectNow resolves, prepares, and dials. The one-shot commands use it; the
 // chat interface dials later, behind its opening animation.
-func connectNow(profileName string, wantLocal bool, ollamaURL, model, version string, opts client.Options) (*target, *client.Client, func(), error) {
+func connectNow(profileName string, wantLocal bool, ollamaURL, model, version string, opts client.Options, sets setFlag) (*target, *client.Client, func(), error) {
 	t, err := resolveTarget(profileName, wantLocal)
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if t.session, err = sessionFor(sets, t, ollamaURL); err != nil {
 		return nil, nil, nil, err
 	}
 	if err := t.prepare(ollamaURL); err != nil {

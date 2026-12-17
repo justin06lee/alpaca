@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justin06lee/alpaca/internal/catalog"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
+	"github.com/justin06lee/alpaca/internal/settings"
 )
 
 // The Manager is the gateway's backend when alpaca runs models itself. These
@@ -80,7 +82,13 @@ func notFound(err error) error {
 // older install under the same name. allowFiles permits a path on this
 // machine as the source.
 func (m *Manager) Install(ctx context.Context, ref string, allowFiles bool, progress func(models.Progress)) (*models.Model, error) {
+	name := ""
+	if install, as, ok, err := catalog.Resolve(ctx, ref, m.opts.UserAgent); err == nil && ok {
+		// A name from alpaca's catalogue: its weights on Hugging Face.
+		ref, name = install, as
+	}
 	mod, err := m.opts.Store.Install(ctx, ref, models.InstallOptions{
+		Name:       name,
 		Progress:   progress,
 		UserAgent:  m.opts.UserAgent,
 		AllowFiles: allowFiles,
@@ -99,8 +107,11 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 		return notFound(err)
 	}
 	m.Unload(mod.Name)
-	_, err = m.opts.Store.Remove(mod.Name)
-	return err
+	if _, err = m.opts.Store.Remove(mod.Name); err != nil {
+		return err
+	}
+	m.forgetSettings(mod.Name)
+	return nil
 }
 
 // --- chat -----------------------------------------------------------------
@@ -140,6 +151,34 @@ type oaiRequest struct {
 	// a switch.
 	ReasoningEffort    string         `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	// Extra carries the sampling settings that have no field above, in
+	// llama-server's own names.
+	Extra map[string]any `json:"-"`
+}
+
+// MarshalJSON writes the request with Extra's fields alongside the others.
+// A field the request already has wins.
+func (r oaiRequest) MarshalJSON() ([]byte, error) {
+	type plain oaiRequest
+	base, err := json.Marshal(plain(r))
+	if err != nil || len(r.Extra) == 0 {
+		return base, err
+	}
+	var merged map[string]json.RawMessage
+	if err := json.Unmarshal(base, &merged); err != nil {
+		return nil, err
+	}
+	for k, v := range r.Extra {
+		if _, taken := merged[k]; taken {
+			continue
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		merged[k] = raw
+	}
+	return json.Marshal(merged)
 }
 
 type oaiChunk struct {
@@ -169,9 +208,11 @@ type apiError struct {
 	Type    string `json:"type"`
 }
 
-// translate turns a gateway request into llama-server's OpenAI request,
-// filling in the model's own defaults where the request is silent.
-func translate(req ollama.ChatRequest, mod *models.Model) (oaiRequest, error) {
+// translate turns a gateway request into llama-server's OpenAI request.
+// What the request asks for wins; where it is silent, the sampling settings
+// fill in (params, already holding the publisher's recommendations below
+// anything set), and the model's own stop words and system prompt.
+func translate(req ollama.ChatRequest, mod *models.Model, params map[string]any) (oaiRequest, error) {
 	out := oaiRequest{
 		Model:         mod.Name,
 		Stream:        true,
@@ -182,6 +223,15 @@ func translate(req ollama.ChatRequest, mod *models.Model) (oaiRequest, error) {
 		out.Temperature, out.TopP, out.TopK = o.Temperature, o.TopP, o.TopK
 		out.MaxTokens, out.Seed, out.Stop = o.NumPredict, o.Seed, o.Stop
 	}
+	extra := map[string]any{}
+	for k, v := range params {
+		extra[k] = v
+	}
+	takeFloat(extra, "temperature", &out.Temperature)
+	takeFloat(extra, "top_p", &out.TopP)
+	takeInt(extra, "top_k", &out.TopK)
+	takeInt(extra, "seed", &out.Seed)
+	takeInt(extra, "max_tokens", &out.MaxTokens)
 	if out.Temperature == nil {
 		out.Temperature = mod.Params.Temperature
 	}
@@ -190,6 +240,13 @@ func translate(req ollama.ChatRequest, mod *models.Model) (oaiRequest, error) {
 	}
 	if out.TopK == nil {
 		out.TopK = mod.Params.TopK
+	}
+	if out.MaxTokens != nil && *out.MaxTokens < 0 {
+		// No limit is llama.cpp's default; saying so is not needed.
+		out.MaxTokens = nil
+	}
+	if len(extra) > 0 {
+		out.Extra = extra
 	}
 	if len(out.Stop) == 0 {
 		out.Stop = mod.Params.Stop
@@ -246,6 +303,30 @@ func translate(req ollama.ChatRequest, mod *models.Model) (oaiRequest, error) {
 	return out, nil
 }
 
+// takeFloat moves a setting into a request field the request left empty.
+func takeFloat(extra map[string]any, key string, field **float64) {
+	v, ok := extra[key]
+	if !ok {
+		return
+	}
+	delete(extra, key)
+	if f, isFloat := v.(float64); isFloat && *field == nil {
+		*field = &f
+	}
+}
+
+func takeInt(extra map[string]any, key string, field **int) {
+	v, ok := extra[key]
+	if !ok {
+		return
+	}
+	delete(extra, key)
+	if n, isInt := v.(int64); isInt && *field == nil {
+		i := int(n)
+		*field = &i
+	}
+}
+
 // argumentString renders tool-call arguments as the JSON-encoded string the
 // OpenAI format wants, whichever shape they arrived in.
 func argumentString(raw json.RawMessage) string {
@@ -285,7 +366,11 @@ func (m *Manager) Chat(ctx context.Context, req ollama.ChatRequest, onChunk func
 			Message: p.model.Name + " is an embedding model; it cannot chat"}
 	}
 
-	body, err := translate(req, p.model)
+	vals, err := m.resolve(p.model)
+	if err != nil {
+		return err
+	}
+	body, err := translate(req, p.model, settings.RequestParams(vals))
 	if err != nil {
 		return err
 	}

@@ -57,12 +57,18 @@ func main() {
 		err = runLink(args)
 	case "ask":
 		err = runAsk(args)
+	case "run":
+		err = runRun(args)
 	case "models":
 		err = runModels(args)
 	case "install", "pull":
 		err = runInstall(args)
 	case "remove", "rm":
 		err = runRemove(args)
+	case "config":
+		err = runConfig(args)
+	case "show":
+		err = runShow(args)
 	case "status":
 		err = runStatus(args)
 	case "profiles":
@@ -177,8 +183,11 @@ func usage(w io.Writer) {
 alpaca — self-host a model, use it everywhere
 
 ON THIS MACHINE
-  alpaca install llama3.2      get a model (Ollama library, hf:owner/repo,
-                               a URL or a .gguf file) and the engine to run it
+  alpaca run qwen3-8b          install a model if it is missing, then chat
+                               (names: https://justin06lee.github.io/alpaca)
+  alpaca install qwen3-8b      get a model (the catalogue, hf:owner/repo,
+                               a URL, a .gguf file or the Ollama library)
+                               and the engine to run it
   alpaca chat                  chat with the models here when nothing is linked
   alpaca chat --local          use them even if a remote server is linked
   alpaca serve                 publish them and print a connect string
@@ -193,6 +202,9 @@ A bare "alpaca" is the same as "alpaca chat".
 OTHER
   alpaca models                list models (this machine, or the linked server)
   alpaca remove NAME           uninstall a model
+  alpaca show NAME             everything about a model: header, tensors, how it runs
+  alpaca config                llama.cpp's settings, for every model or one
+                               (alpaca config set ctx 32768 --model NAME)
   alpaca status                show the engine, the models, and which servers are reachable
   alpaca profiles              manage saved servers
   alpaca discover              find alpaca servers on this network

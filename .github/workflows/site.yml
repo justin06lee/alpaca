@@ -1,0 +1,45 @@
+# Publishes the website and its model catalogue to GitHub Pages: on every
+# change to the site or the scraper, and once a day so the catalogue keeps
+# up with Hugging Face. A failed scrape keeps the committed catalogue.
+name: site
+
+on:
+  push:
+    branches: [master]
+    paths: ["site/**", "cmd/catalog/**", "internal/catalog/**", "internal/models/**", ".github/workflows/site.yml"]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Gather the catalogue
+        run: go run ./cmd/catalog -out site/catalog.json || echo "scrape failed; publishing the committed catalogue"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

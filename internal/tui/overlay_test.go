@@ -220,7 +220,7 @@ func TestHelpListsEverySlashCommand(t *testing.T) {
 	help := ansi.Strip(helpContent())
 	for _, command := range []string{
 		"/model", "/new", "/sessions", "/system", "/retry", "/copy", "/clear",
-		"/search", "/graph", "/graph model", "/stats", "/help", "/quit",
+		"/search", "/graph", "/graph model", "/stats", "/settings", "/help", "/quit",
 	} {
 		found := false
 		for _, line := range strings.Split(help, "\n") {
