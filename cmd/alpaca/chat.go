@@ -37,6 +37,8 @@ alpaca chat — open the chat interface, working in this folder
                        ask (the default), auto-edit or yolo; shift+tab
                        changes it inside
   --yolo               the same as --permissions yolo: nothing asks
+  --set KEY=VALUE      a llama.cpp setting for this chat only, like
+                       --set ctx=32768 (repeatable; alpaca config lists them)
 
 With nothing linked, chat uses the models on this machine. --local forces
 that even when a remote server is the default. Inside, /install fetches
@@ -60,6 +62,8 @@ runs a command. The files stay here even when the model runs elsewhere.
 	noTools := fs.Bool("no-tools", false, "")
 	permissions := fs.String("permissions", "", "")
 	yolo := fs.Bool("yolo", false, "")
+	sets := setFlag{}
+	fs.Var(sets, "set", "")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -79,6 +83,9 @@ runs a command. The files stay here even when the model runs elsewhere.
 
 	target, err := resolveTarget(*profileName, wantLocal)
 	if err != nil {
+		return err
+	}
+	if target.session, err = sessionFor(sets, target, *ollamaURL); err != nil {
 		return err
 	}
 	// The engine check happens out here, before the interface takes the

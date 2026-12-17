@@ -63,6 +63,10 @@ func main() {
 		err = runInstall(args)
 	case "remove", "rm":
 		err = runRemove(args)
+	case "config":
+		err = runConfig(args)
+	case "show":
+		err = runShow(args)
 	case "status":
 		err = runStatus(args)
 	case "profiles":
@@ -193,6 +197,9 @@ A bare "alpaca" is the same as "alpaca chat".
 OTHER
   alpaca models                list models (this machine, or the linked server)
   alpaca remove NAME           uninstall a model
+  alpaca show NAME             everything about a model: header, tensors, how it runs
+  alpaca config                llama.cpp's settings, for every model or one
+                               (alpaca config set ctx 32768 --model NAME)
   alpaca status                show the engine, the models, and which servers are reachable
   alpaca profiles              manage saved servers
   alpaca discover              find alpaca servers on this network

@@ -157,15 +157,8 @@ type liveLine struct {
 }
 
 func newLiveLine(f *os.File) *liveLine {
-	r := lipgloss.NewRenderer(f)
-	l := &liveLine{
-		f:      f,
-		accent: r.NewStyle().Foreground(lipgloss.Color("#E0A177")),
-		faint:  r.NewStyle().Foreground(lipgloss.Color("#4A4440")),
-		muted:  r.NewStyle().Foreground(lipgloss.Color("#9A928B")),
-		bad:    r.NewStyle().Foreground(lipgloss.Color("#E07777")),
-	}
-	return l
+	st := stylesFor(f)
+	return &liveLine{f: f, accent: st.accent, faint: st.faint, muted: st.muted, bad: st.bad}
 }
 
 func (l *liveLine) report(ev models.Progress) {

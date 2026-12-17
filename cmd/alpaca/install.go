@@ -16,6 +16,7 @@ import (
 	"github.com/justin06lee/alpaca/internal/engine"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/searxng"
+	"github.com/justin06lee/alpaca/internal/settings"
 )
 
 func installUsage(w io.Writer) {
@@ -372,6 +373,7 @@ A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
 		if err != nil {
 			return err
 		}
+		forgetLocalSettings(m.Name)
 		if m.Linked {
 			fmt.Printf("removed %s (the original file it was linked from is untouched)\n", m.Name)
 		} else {
@@ -379,4 +381,17 @@ A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
 		}
 	}
 	return nil
+}
+
+// forgetLocalSettings drops a removed model's own settings on this machine.
+// Failing to is not worth failing the removal over.
+func forgetLocalSettings(name string) {
+	st, err := settings.OpenDefault()
+	if err != nil {
+		return
+	}
+	_, _ = st.Update(func(f *settings.File) error {
+		f.ForgetModel(name)
+		return nil
+	})
 }
