@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justin06lee/alpaca/internal/catalog"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/ollama"
 	"github.com/justin06lee/alpaca/internal/settings"
@@ -81,7 +82,13 @@ func notFound(err error) error {
 // older install under the same name. allowFiles permits a path on this
 // machine as the source.
 func (m *Manager) Install(ctx context.Context, ref string, allowFiles bool, progress func(models.Progress)) (*models.Model, error) {
+	name := ""
+	if install, as, ok, err := catalog.Resolve(ctx, ref, m.opts.UserAgent); err == nil && ok {
+		// A name from alpaca's catalogue: its weights on Hugging Face.
+		ref, name = install, as
+	}
 	mod, err := m.opts.Store.Install(ctx, ref, models.InstallOptions{
+		Name:       name,
 		Progress:   progress,
 		UserAgent:  m.opts.UserAgent,
 		AllowFiles: allowFiles,
