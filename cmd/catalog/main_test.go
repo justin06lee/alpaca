@@ -4,15 +4,15 @@ import "testing"
 
 func TestParamsFor(t *testing.T) {
 	for name, want := range map[string]string{
-		"qwen4-35b-a3b":   "35B · 3B active",
-		"qwen3.5-9b":      "9B",
-		"qwen3.5-0.8b":    "0.8B",
-		"gemma-3-1b-it":   "1B",
-		"gemma-4-e4b-it":  "7.5B",
-		"gpt-oss-20b":     "20B",
-		"lfm2.5-24b-a2b":  "24B · 2B active",
-		"smollm2-360m":    "360M",
-		"bge-m3":          "7.5B",
+		"qwen4-35b-a3b":  "35B · 3B active",
+		"qwen3.5-9b":     "9B",
+		"qwen3.5-0.8b":   "0.8B",
+		"gemma-3-1b-it":  "1B",
+		"gemma-4-e4b-it": "7.5B",
+		"gpt-oss-20b":    "20B",
+		"lfm2.5-24b-a2b": "24B · 2B active",
+		"smollm2-360m":   "360M",
+		"bge-m3":         "7.5B",
 	} {
 		if got := paramsFor(name, 7_500_000_000); got != want {
 			t.Errorf("paramsFor(%q) = %q, want %q", name, got, want)
