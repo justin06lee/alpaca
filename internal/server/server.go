@@ -148,6 +148,9 @@ func (s *Server) Handler() http.Handler {
 	// Model management, for a backend that keeps its own models.
 	mux.Handle("POST /api/pull", s.authed(s.handlePull))
 	mux.Handle("POST /api/remove", s.authed(s.handleRemove))
+	mux.Handle("GET /api/settings", s.authed(s.handleSettings))
+	mux.Handle("POST /api/settings", s.authed(s.handleUpdateSettings))
+	mux.Handle("GET /api/show", s.authed(s.handleShow))
 
 	return s.recoverPanics(s.logRequests(withCORS(mux)))
 }

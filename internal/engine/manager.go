@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/models"
+	"github.com/justin06lee/alpaca/internal/settings"
 )
 
 // Defaults for running a model.
@@ -56,6 +57,12 @@ type Options struct {
 	Logger *slog.Logger
 	// UserAgent is used for installs made through the manager.
 	UserAgent string
+	// Settings holds the llama.cpp settings for every model and for each
+	// one; nil means none are set.
+	Settings *settings.Store
+	// Session overrides settings for as long as this manager runs: --set
+	// on the command line, and the ALPACA_* variables. Keys are canonical.
+	Session map[string]string
 }
 
 // Manager runs llama-server processes on demand, one per loaded model. At
@@ -82,8 +89,23 @@ func New(opts Options) *Manager {
 	if opts.KeepAlive == 0 {
 		opts.KeepAlive = DefaultKeepAlive
 	}
+	// The older options are session settings in all but name.
+	session := map[string]string{}
+	if opts.Context > 0 {
+		session["ctx-size"] = strconv.Itoa(opts.Context)
+	}
+	if opts.GPULayers != "" {
+		session["n-gpu-layers"] = opts.GPULayers
+	}
+	for k, v := range opts.Session {
+		session[k] = v
+	}
+	opts.Session = session
 	return &Manager{opts: opts, log: opts.Logger, procs: map[string]*proc{}}
 }
+
+// Session is the settings this manager overrides for as long as it runs.
+func (m *Manager) Session() map[string]string { return m.opts.Session }
 
 // Store is the model store the manager runs from.
 func (m *Manager) Store() *models.Store { return m.opts.Store }
@@ -107,10 +129,15 @@ type proc struct {
 
 	tail *tailBuffer
 
+	// fingerprint is the command line it was started with, minus the port:
+	// when the settings would start it differently, it is restarted.
+	fingerprint string
+
 	// Guarded by Manager.mu.
-	active  int
-	idle    *time.Timer
-	retired bool
+	active    int
+	idle      *time.Timer
+	retired   bool
+	keepAlive time.Duration
 }
 
 // acquire returns a running, loaded llama-server for the named model,
@@ -126,6 +153,10 @@ func (m *Manager) acquire(ctx context.Context, name string) (p *proc, release fu
 		}
 		return nil, nil, 0, err
 	}
+	plan, err := m.plan(model)
+	if err != nil {
+		return nil, nil, 0, err
+	}
 
 	m.mu.Lock()
 	if m.closed {
@@ -133,8 +164,9 @@ func (m *Manager) acquire(ctx context.Context, name string) (p *proc, release fu
 		return nil, nil, 0, errors.New("the engine is shutting down")
 	}
 	p = m.procs[model.Name]
-	if p != nil && (p.exited() || !sameInstall(p.model, model)) {
-		// Crashed, or reinstalled since it was started: start afresh.
+	if p != nil && (p.exited() || !sameInstall(p.model, model) || p.fingerprint != plan.fingerprint) {
+		// Crashed, reinstalled, or its settings changed since it was
+		// started: start afresh.
 		m.retireLocked(p)
 		p = nil
 	}
@@ -145,7 +177,7 @@ func (m *Manager) acquire(ctx context.Context, name string) (p *proc, release fu
 				m.retireLocked(other)
 			}
 		}
-		p, err = m.spawn(model)
+		p, err = m.spawn(model, plan)
 		if err != nil {
 			m.mu.Unlock()
 			return nil, nil, 0, err
@@ -154,6 +186,7 @@ func (m *Manager) acquire(ctx context.Context, name string) (p *proc, release fu
 		started = true
 	}
 	p.active++
+	p.keepAlive = plan.keepAlive
 	if p.idle != nil {
 		p.idle.Stop()
 		p.idle = nil
@@ -202,8 +235,14 @@ func (m *Manager) release(p *proc) {
 		go p.stop()
 		return
 	}
-	if m.opts.KeepAlive > 0 {
-		p.idle = time.AfterFunc(m.opts.KeepAlive, func() {
+	if p.keepAlive == 0 {
+		// Unload as soon as the reply is done.
+		delete(m.procs, p.model.Name)
+		go p.stop()
+		return
+	}
+	if p.keepAlive > 0 {
+		p.idle = time.AfterFunc(p.keepAlive, func() {
 			m.mu.Lock()
 			if p.active > 0 || m.procs[p.model.Name] != p {
 				m.mu.Unlock()
@@ -283,21 +322,117 @@ func (m *Manager) Close() {
 	wg.Wait()
 }
 
-// contextFor picks the context window for a model.
-func (m *Manager) contextFor(model *models.Model) int {
-	n := m.opts.Context
-	if n <= 0 {
-		n = DefaultContext
-		if model.ContextLength > 0 && model.ContextLength < n {
-			n = model.ContextLength
+// launch is how a model will be started.
+type launch struct {
+	// args is llama-server's command line, less the port.
+	args        []string
+	ctx         int
+	keepAlive   time.Duration
+	fingerprint string
+}
+
+// resolve works out a model's settings: this session's, then the model's
+// own, then the ones for every model, then what its publisher recommends.
+func (m *Manager) resolve(model *models.Model) ([]settings.Value, error) {
+	f, err := m.opts.Settings.Load()
+	if err != nil {
+		return nil, err
+	}
+	return settings.Resolve(f, model.Name, m.opts.Session, Recommended(model)), nil
+}
+
+// Recommended is the sampling the model's publisher suggests, from its GGUF
+// header or Modelfile.
+func Recommended(model *models.Model) map[string]string {
+	out := map[string]string{}
+	if t := model.Params.Temperature; t != nil {
+		out["temperature"] = strconv.FormatFloat(*t, 'g', -1, 64)
+	}
+	if p := model.Params.TopP; p != nil {
+		out["top-p"] = strconv.FormatFloat(*p, 'g', -1, 64)
+	}
+	if k := model.Params.TopK; k != nil {
+		out["top-k"] = strconv.Itoa(*k)
+	}
+	return out
+}
+
+// plan builds the command line a model starts with. alpaca's own arguments
+// come first and the settings after them, since llama-server keeps the last
+// value it is given; the ones that keep the engine private come last of
+// all, where nothing can undo them.
+func (m *Manager) plan(model *models.Model) (*launch, error) {
+	vals, err := m.resolve(model)
+	if err != nil {
+		return nil, err
+	}
+	l := &launch{keepAlive: m.opts.KeepAlive}
+
+	l.ctx = DefaultContext
+	if model.ContextLength > 0 && model.ContextLength < l.ctx {
+		l.ctx = model.ContextLength
+	}
+	if v, ok := settings.Get(vals, "ctx-size"); ok {
+		l.ctx, _ = strconv.Atoi(v.Value)
+	}
+	if v, ok := settings.Get(vals, "keep-alive"); ok {
+		if d, err := settings.ParseKeepAlive(v.Value); err == nil {
+			l.keepAlive = d
 		}
 	}
-	return n
+
+	args := []string{
+		"--model", model.Path(),
+		"--ctx-size", strconv.Itoa(l.ctx),
+		// One conversation at a time gets the whole window. More slots
+		// would split it, and a single GPU runs them no faster.
+		"--parallel", "1",
+	}
+	if model.Kind == models.KindEmbedding {
+		// An input must fit one physical batch to be embedded at all.
+		batch := l.ctx
+		if batch <= 0 {
+			batch = DefaultContext
+		}
+		args = append(args, "--embeddings",
+			"--batch-size", strconv.Itoa(batch), "--ubatch-size", strconv.Itoa(batch))
+	} else {
+		args = append(args, "--jinja", "--reasoning-format", "deepseek")
+		if proj := model.ProjectorPath(); proj != "" {
+			args = append(args, "--mmproj", proj)
+		}
+	}
+	args = append(args, settings.LoadArgs(vals)...)
+	if v, ok := settings.Get(vals, "draft-model"); ok && model.Kind != models.KindEmbedding {
+		draft, err := m.opts.Store.Get(v.Value)
+		if err != nil {
+			return nil, fmt.Errorf("the draft model for %s: %w", model.Name, err)
+		}
+		args = append(args, "--spec-draft-model", draft.Path())
+	}
+	if v, ok := settings.Get(vals, "extra-args"); ok {
+		extra, err := settings.ExtraArgs(v.Value)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, extra...)
+	}
+	args = append(args,
+		"--alias", model.Name,
+		"--host", "127.0.0.1",
+		// Never reach the network, never serve a web page.
+		"--offline",
+		"--no-webui",
+		"--log-colors", "off",
+	)
+	l.args = args
+	l.fingerprint = strings.Join(args, "\x00")
+	return l, nil
 }
 
 // spawn starts llama-server for a model. It returns at once; p.ready closes
 // when the model has loaded or failed to.
-func (m *Manager) spawn(model *models.Model) (*proc, error) {
+func (m *Manager) spawn(model *models.Model, l *launch) (*proc, error) {
 	port, err := freePort()
 	if err != nil {
 		return nil, err
@@ -306,34 +441,7 @@ func (m *Manager) spawn(model *models.Model) (*proc, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctxSize := m.contextFor(model)
-	args := []string{
-		"--model", model.Path(),
-		"--alias", model.Name,
-		"--host", "127.0.0.1",
-		"--port", strconv.Itoa(port),
-		"--ctx-size", strconv.Itoa(ctxSize),
-		// One conversation at a time gets the whole window. More slots
-		// would split it, and a single GPU runs them no faster.
-		"--parallel", "1",
-		// Never reach the network, never serve a web page.
-		"--offline",
-		"--no-webui",
-		"--log-colors", "off",
-	}
-	if model.Kind == models.KindEmbedding {
-		// An input must fit one physical batch to be embedded at all.
-		args = append(args, "--embeddings",
-			"--batch-size", strconv.Itoa(ctxSize), "--ubatch-size", strconv.Itoa(ctxSize))
-	} else {
-		args = append(args, "--jinja", "--reasoning-format", "deepseek")
-		if proj := model.ProjectorPath(); proj != "" {
-			args = append(args, "--mmproj", proj)
-		}
-	}
-	if m.opts.GPULayers != "" {
-		args = append(args, "--n-gpu-layers", m.opts.GPULayers)
-	}
+	args := append(append([]string(nil), l.args...), "--port", strconv.Itoa(port))
 
 	cmd := exec.Command(m.opts.Binary, args...)
 	cmd.Env = childEnv(key)
@@ -346,19 +454,21 @@ func (m *Manager) spawn(model *models.Model) (*proc, error) {
 	cmd.Stdout = cmd.Stderr
 
 	p := &proc{
-		model: model,
-		cmd:   cmd,
-		base:  "http://127.0.0.1:" + strconv.Itoa(port),
-		key:   key,
-		ready: make(chan struct{}),
-		done:  make(chan struct{}),
-		tail:  &tailBuffer{max: 40},
+		model:       model,
+		fingerprint: l.fingerprint,
+		keepAlive:   l.keepAlive,
+		cmd:         cmd,
+		base:        "http://127.0.0.1:" + strconv.Itoa(port),
+		key:         key,
+		ready:       make(chan struct{}),
+		done:        make(chan struct{}),
+		tail:        &tailBuffer{max: 40},
 	}
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start llama-server: %w", err)
 	}
-	m.log.Debug("starting model", "model", model.Name, "pid", cmd.Process.Pid, "port", port, "ctx", ctxSize)
+	m.log.Debug("starting model", "model", model.Name, "pid", cmd.Process.Pid, "port", port, "ctx", l.ctx)
 
 	logDone := make(chan struct{})
 	go func() {
