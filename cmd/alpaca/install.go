@@ -145,6 +145,7 @@ func installOne(ctx context.Context, store *models.Store, ref, name string) (*mo
 		UserAgent:  "alpaca/" + buildVersion(),
 		AllowFiles: true,
 	})
+	p.finish(err)
 	return m, p.upToDate, err
 }
 
@@ -187,6 +188,7 @@ func installEngine(ctx context.Context) error {
 	fmt.Printf("installing llama.cpp %s (%s)\n", engine.Release, engine.Build)
 	p := newProgressPrinter(os.Stdout)
 	binary, err := engine.Install(ctx, "alpaca/"+buildVersion(), p.report)
+	p.finish(err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return errors.New("install interrupted — run it again to resume")
@@ -220,7 +222,9 @@ func installSearch(ctx context.Context) error {
 	}
 	fmt.Println("installing web search: uv, a Python of its own, and SearXNG — a few hundred MB, a few minutes")
 	p := newProgressPrinter(os.Stdout)
-	if err := searxng.Install(ctx, "alpaca/"+buildVersion(), p.report); err != nil {
+	err := searxng.Install(ctx, "alpaca/"+buildVersion(), p.report)
+	p.finish(err)
+	if err != nil {
 		if ctx.Err() != nil {
 			return errors.New("install interrupted — run it again to continue")
 		}
@@ -258,6 +262,7 @@ func importOllama(ctx context.Context, store *models.Store, noEngine bool) error
 			Offline:   true,
 			OllamaDir: dir,
 		})
+		p.finish(err)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -295,6 +300,7 @@ func installRemote(ctx context.Context, profileName string, refs []string) error
 		m, err := c.Pull(ctx, ref, func(pp client.PullProgress) {
 			p.report(models.Progress{Status: pp.Status, File: pp.File, Completed: pp.Completed, Total: pp.Total})
 		})
+		p.finish(err)
 		if err != nil {
 			return fmt.Errorf("%s: %w", ref, err)
 		}
@@ -373,74 +379,4 @@ A model linked from Ollama's store is only unlinked; Ollama keeps its copy.
 		}
 	}
 	return nil
-}
-
-// progressPrinter turns install progress into plain lines: one per phase,
-// and for a download one every couple of seconds with the rate and the time
-// left, so a log or a pipe shows the install moving.
-type progressPrinter struct {
-	w io.Writer
-	// upToDate records that the install found nothing to do.
-	upToDate   bool
-	lastBytes  int64
-	lastStatus string
-	lastFile   string
-	lastLine   time.Time
-	started    time.Time
-	startBytes int64
-}
-
-func newProgressPrinter(w io.Writer) *progressPrinter { return &progressPrinter{w: w} }
-
-const progressEvery = 2 * time.Second
-
-func (p *progressPrinter) report(ev models.Progress) {
-	now := time.Now()
-	changed := ev.Status != p.lastStatus || ev.File != p.lastFile
-	if changed {
-		p.lastStatus, p.lastFile = ev.Status, ev.File
-		p.started, p.startBytes = now, ev.Completed
-	}
-	switch ev.Status {
-	case "downloading", "copying":
-		done := ev.Total > 0 && ev.Completed >= ev.Total
-		if !changed && (ev.Completed == p.lastBytes || (!done && now.Sub(p.lastLine) < progressEvery)) {
-			return
-		}
-		p.lastLine, p.lastBytes = now, ev.Completed
-		fmt.Fprintf(p.w, "  %s %s  %s\n", ev.Status, ev.File, transferLine(ev, now.Sub(p.started), ev.Completed-p.startBytes))
-	case "installed", "success":
-		// The caller prints its own summary.
-	case "up to date":
-		p.upToDate = true
-		fmt.Fprintf(p.w, "  already installed, nothing to do\n")
-	default:
-		if !changed {
-			return
-		}
-		p.lastLine = now
-		if ev.File != "" {
-			fmt.Fprintf(p.w, "  %s %s\n", ev.Status, ev.File)
-		} else {
-			fmt.Fprintf(p.w, "  %s\n", ev.Status)
-		}
-	}
-}
-
-// transferLine is "1.2 GB / 8.3 GB  14%  42.0 MB/s  2m50s left".
-func transferLine(ev models.Progress, elapsed time.Duration, moved int64) string {
-	parts := []string{client.HumanBytes(ev.Completed)}
-	if ev.Total > 0 {
-		parts[0] += " / " + client.HumanBytes(ev.Total)
-		parts = append(parts, fmt.Sprintf("%d%%", ev.Completed*100/ev.Total))
-	}
-	if elapsed > time.Second && moved > 0 {
-		rate := float64(moved) / elapsed.Seconds()
-		parts = append(parts, client.HumanBytes(int64(rate))+"/s")
-		if ev.Total > ev.Completed && rate > 0 {
-			left := time.Duration(float64(ev.Total-ev.Completed)/rate) * time.Second
-			parts = append(parts, left.Round(time.Second).String()+" left")
-		}
-	}
-	return strings.Join(parts, "  ")
 }
