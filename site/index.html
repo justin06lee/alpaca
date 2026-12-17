@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>alpaca — models that run on your machine</title>
+  <meta name="description" content="A catalogue of open models you can run on your own machine with alpaca: llama.cpp underneath, one command to start, nothing sent anywhere.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0E0C0B">
+  <link rel="icon" href="alpaca.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="nav">
+    <a class="brand" href="#/" aria-label="alpaca home">alpaca</a>
+    <nav>
+      <a href="#/" data-scroll="models">Models</a>
+      <a href="#/" data-scroll="commands">Commands</a>
+      <a href="https://github.com/justin06lee/alpaca">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="home" class="view">
+    <section class="hero">
+      <img class="mark" src="alpaca.svg" alt="" width="315" height="175">
+      <h1>Models that run on your machine.</h1>
+      <p class="lede">alpaca runs open models with llama.cpp. One command to start, every llama.cpp setting when you want it, and nothing sent anywhere.</p>
+      <div class="steps">
+        <div class="step">
+          <span class="step-label">Install alpaca</span>
+          <div class="cmd" data-copy="go install github.com/justin06lee/alpaca/cmd/alpaca@latest"></div>
+        </div>
+        <div class="step">
+          <span class="step-label">Run a model</span>
+          <div class="cmd" data-copy="alpaca run qwen3-8b"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="models" class="models">
+      <div class="models-head">
+        <h2>Models</h2>
+        <p class="count" id="count"></p>
+      </div>
+      <div class="controls">
+        <label class="search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg>
+          <input id="q" type="search" placeholder="Search models" autocomplete="off" spellcheck="false" aria-label="Search models">
+          <kbd>/</kbd>
+        </label>
+        <div class="seg" role="tablist" aria-label="Capability" id="caps">
+          <button role="tab" data-cap="" aria-selected="true">All</button>
+          <button role="tab" data-cap="tools">Tools</button>
+          <button role="tab" data-cap="vision">Vision</button>
+          <button role="tab" data-cap="thinking">Thinking</button>
+          <button role="tab" data-cap="embedding">Embedding</button>
+        </div>
+        <div class="seg" role="tablist" aria-label="Order" id="sort">
+          <button role="tab" data-sort="popular" aria-selected="true">Popular</button>
+          <button role="tab" data-sort="newest">Newest</button>
+        </div>
+      </div>
+      <ol class="list" id="list"></ol>
+      <button class="more" id="more" hidden>Show more</button>
+      <p class="empty" id="empty" hidden>No model matches. Any GGUF on Hugging Face installs too: <code>alpaca run hf.co/owner/repo</code></p>
+    </section>
+
+    <section id="commands" class="commands">
+      <h2>Commands</h2>
+      <p class="lede small">Everything alpaca does, from the first model to a server your other machines use.</p>
+      <dl class="cmds" id="cmds"></dl>
+    </section>
+  </main>
+
+  <main id="detail" class="view" hidden></main>
+
+  <footer class="foot">
+    <p id="updated"></p>
+    <p>Weights come straight from Hugging Face. alpaca is open source on <a href="https://github.com/justin06lee/alpaca">GitHub</a>.</p>
+  </footer>
+
+  <template id="copy-icon">
+    <svg viewBox="0 0 20 20" aria-hidden="true" class="i-copy"><rect x="6.5" y="6.5" width="9" height="9" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v7A1.5 1.5 0 0 0 5 13.5h1.5"/></svg>
+    <svg viewBox="0 0 20 20" aria-hidden="true" class="i-done"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>
