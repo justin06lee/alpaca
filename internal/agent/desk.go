@@ -12,7 +12,7 @@ import (
 
 // The desk tools give the model a computer of its own: a desk, a small
 // Linux VM with a screen, Chromium and a terminal, on a hollow host the user
-// runs, reached through bangboo. They are bangboo's own tools under names
+// runs, reached through bangboo's desks library. They are bangboo's own tools under names
 // that keep them apart from the project's (desk_shell, not run_command), with
 // descriptions cut down for small local models, and they are sent only in a
 // chat that has the computer switched on.
@@ -174,16 +174,6 @@ func DeskTools() []client.Tool {
 	return out
 }
 
-// DeskBangbooTools maps each desk tool to the bangboo tool it calls, so the
-// computer can check that the bangboo it found has them all.
-func DeskBangbooTools() map[string]string {
-	out := make(map[string]string, len(deskTools))
-	for _, t := range deskTools {
-		out[t.name] = t.bangboo
-	}
-	return out
-}
-
 // DeskPrompt is what the system prompt adds while the computer is on.
 const DeskPrompt = `
 You also have a computer of your own: a desk, a small Linux VM with a screen, Chromium and a terminal, on a machine the user runs. It is not the user's machine and not the project folder; the desk_ tools act on it, the other tools on the project.
@@ -210,7 +200,7 @@ func PlanDesk(call client.ToolCall, d Desk) Plan {
 		return p
 	}
 	if d == nil {
-		p.Err = fmt.Errorf("the computer is not set up here: tell the user to install bangboo (phaethon install) and add a hollow host, then switch the computer on")
+		p.Err = fmt.Errorf("the computer is not set up here: tell the user to add a hollow host with /computer add <connect code>")
 		return p
 	}
 	for _, need := range requiredArgs(t) {
@@ -421,6 +411,8 @@ var deskWords = strings.NewReplacer(
 	"browser_click", ToolDeskClick, "browser_type", ToolDeskType,
 	"file_read", ToolDeskReadFile, "file_write", ToolDeskWriteFile,
 	"the computer tool", ToolDeskScreen,
+	"bangboo host add", "alpaca computer add", "bangboo knows", "alpaca knows",
+	" — or let phaethon do both: `phaethon host add <machine>`", "",
 )
 
 // deskSummary is the muted few words after a desk call's title.
