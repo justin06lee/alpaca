@@ -14,8 +14,8 @@ import (
 )
 
 // The composer's foot carries the controls: the model, how hard it thinks,
-// how much it may do in the folder before asking, and whether it may search
-// the web. They are plain text, the way a status line is. ↓ from the last line of the text moves onto them; ←/→ or h/l move
+// how much it may do in the folder before asking, whether it has a computer
+// of its own, and whether it may search the web. They are plain text, the way a status line is. ↓ from the last line of the text moves onto them; ←/→ or h/l move
 // along them; enter opens one, spelling out its choices in place (the model
 // opens the model picker); esc or ↑ goes back. A click does the same, and
 // the first three have a key of their own — ctrl+p, ctrl+t, shift+tab.
@@ -27,6 +27,7 @@ const (
 	ctlModel
 	ctlEffort
 	ctlPerm
+	ctlComputer
 	ctlSearch
 	ctlSettings
 )
@@ -120,7 +121,7 @@ func (m *Model) setPermMode(mode agent.Mode) tea.Cmd {
 	case agent.Ask:
 		note += " — writes, edits and commands wait for your yes"
 	case agent.AutoEdit:
-		note += " — file changes go ahead; commands still ask"
+		note += " — file changes and desk actions go ahead; commands still ask"
 	case agent.Yolo:
 		note += " — nothing asks: edits and commands just run"
 	}
@@ -180,6 +181,9 @@ func (m *Model) controls() []control {
 	}
 	if m.work != nil {
 		out = append(out, control{kind: ctlPerm, label: "permissions", value: m.permMode.Label(), loud: m.permMode == agent.Yolo})
+	}
+	if !m.ctlNoComputer {
+		out = append(out, m.computerControl())
 	}
 	out = append(out, search)
 	if m.ctlNoSettings {
@@ -294,21 +298,29 @@ func (m *Model) controlsKeys() string {
 // controlsRow draws the controls, with "? for keys" at the far right when
 // there is room for it, and records where each control landed in the row.
 func (m *Model) controlsRow(width int) string {
-	fit := func() []seg {
+	// A long model name gives way first, down to floor columns.
+	fit := func(floor int) []seg {
 		segs := m.controlSegs(0, false)
 		if over := segsWidth(segs) - width; over > 0 {
-			// A long model name gives way before the other controls do.
 			name := lipgloss.Width(m.controls()[0].value)
-			segs = m.controlSegs(maxInt(6, name-over), false)
+			segs = m.controlSegs(maxInt(minInt(floor, name), name-over), false)
 		}
 		return segs
 	}
-	m.ctlNoSettings = false
-	segs := fit()
+	m.ctlNoSettings, m.ctlNoComputer = false, false
+	segs := fit(16)
 	if segsWidth(segs) > width {
-		// Then the settings control, which ctrl+o reaches anyway.
+		// Then the settings control, which ctrl+o reaches anyway, and the
+		// computer while it is off, which /computer reaches.
 		m.ctlNoSettings = true
-		segs = fit()
+		segs = fit(16)
+		if segsWidth(segs) > width && !m.computerOn() {
+			m.ctlNoComputer = true
+			segs = fit(16)
+		}
+		if segsWidth(segs) > width {
+			segs = fit(6)
+		}
 		if last := len(m.controls()) - 1; m.ctlFocus > last {
 			m.ctlFocus = last
 		}
@@ -448,6 +460,13 @@ func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
 			}
 		}
 		m.menu = menu
+	case ctlComputer:
+		menu, cmd := m.computerMenu()
+		if menu == nil {
+			m.leaveControls()
+			return cmd
+		}
+		m.menu = menu
 	case ctlSearch:
 		if m.searchKnown && !m.searchOnServer {
 			m.leaveControls()
@@ -479,6 +498,8 @@ func (m *Model) chooseMenu(i int) tea.Cmd {
 		return m.setPermMode(agent.Mode(menu.items[i]))
 	case ctlSearch:
 		return m.setSearchAllowed(menu.items[i] == "on")
+	case ctlComputer:
+		return m.setComputer(menu.items[i] == "on")
 	}
 	return nil
 }

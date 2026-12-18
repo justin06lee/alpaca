@@ -67,6 +67,8 @@ func main() {
 		err = runRemove(args)
 	case "config":
 		err = runConfig(args)
+	case "computer":
+		err = runComputer(args)
 	case "show":
 		err = runShow(args)
 	case "status":
@@ -205,6 +207,8 @@ OTHER
   alpaca show NAME             everything about a model: header, tensors, how it runs
   alpaca config                llama.cpp's settings, for every model or one
                                (alpaca config set ctx 32768 --model NAME)
+  alpaca computer              the model's own computer: a desk on your hollow
+                               host, through bangboo (see --help)
   alpaca status                show the engine, the models, and which servers are reachable
   alpaca profiles              manage saved servers
   alpaca discover              find alpaca servers on this network

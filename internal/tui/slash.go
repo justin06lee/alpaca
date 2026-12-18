@@ -74,6 +74,9 @@ func (m *Model) runSlash(line string) tea.Cmd {
 	case "remove", "rm", "uninstall":
 		return m.startRemove(rest)
 
+	case "computer", "desk":
+		return m.computerCommand(rest)
+
 	case "stats", "info":
 		return m.stats()
 

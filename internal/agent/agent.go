@@ -126,6 +126,8 @@ type Plan struct {
 	call    client.ToolCall
 	args    map[string]any
 	outside bool   // the path leads out of the project
+	desk    bool   // a desk tool: it acts on the model's own computer
+	local   bool   // a desk tool acting on the user's own desktop
 	path    string // resolved
 	before  string // a write or edit's file content before, for its result
 	after   string
@@ -147,6 +149,21 @@ type Result struct {
 // Name is the tool the call is for.
 func (p Plan) Name() string { return p.call.Function.Name }
 
+// AllowKey is what "always allow" in the approval remembers: the tool, or
+// every desk action at once, since a turn on the desk is many small steps.
+func (p Plan) AllowKey() string {
+	if p.desk {
+		if p.local {
+			return "desktop"
+		}
+		return "desk"
+	}
+	return p.Name()
+}
+
+// IsDesk reports a call on the model's computer.
+func (p Plan) IsDesk() bool { return p.desk }
+
 // CallID is the id the call's result answers to.
 func (p Plan) CallID() string { return p.call.ID }
 
@@ -156,6 +173,9 @@ func Describe(call client.ToolCall) string {
 	var args map[string]any
 	_ = json.Unmarshal([]byte(argsText(call.Function.Arguments)), &args)
 	arg := func(k string) string { v, _ := args[k].(string); return v }
+	if IsDeskTool(call.Function.Name) {
+		return describeDesk(call.Function.Name, args)
+	}
 	switch call.Function.Name {
 	case ToolRead:
 		return "read " + arg("path")

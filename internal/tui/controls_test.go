@@ -52,9 +52,11 @@ func TestArrowsAndVimKeysDriveTheControls(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if m.ctlFocus != 3 {
-		t.Fatalf("after l, →, →, →: focus %d, want 3 (settings, the last)", m.ctlFocus)
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.ctlFocus != 4 {
+		t.Fatalf("after l, →, →, →, →: focus %d, want 4 (settings, the last)", m.ctlFocus)
 	}
+	m.Update(runes("h"))
 	m.Update(runes("h"))
 	m.Update(runes("h"))
 	if m.ctlFocus != 1 {
@@ -77,13 +79,14 @@ func TestArrowsAndVimKeysDriveTheControls(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m.Update(runes("l"))
 	m.Update(runes("l"))
+	m.Update(runes("l"))
 	m.Update(runes("j"))
 	if m.menu == nil || m.menu.kind != ctlSearch {
 		t.Fatalf("j on web search did not open it: %+v", m.menu)
 	}
 	m.Update(runes("l"))
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.menu != nil || m.ctlFocus != 2 || !m.searchAllowed() {
+	if m.menu != nil || m.ctlFocus != 3 || !m.searchAllowed() {
 		t.Fatalf("esc: menu %v, focus %d, search %v; want the row, nothing changed", m.menu, m.ctlFocus, m.searchAllowed())
 	}
 	m.Update(runes("k"))

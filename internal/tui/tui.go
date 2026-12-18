@@ -60,7 +60,9 @@ type Model struct {
 	ctlFocus int
 	// ctlNoSettings is set while the row is too narrow for its settings
 	// control; ctrl+o is offered at its right end instead.
-	ctlNoSettings  bool
+	ctlNoSettings bool
+	// ctlNoComputer is the same for the computer control while it is off.
+	ctlNoComputer  bool
 	menu           *controlMenu
 	drawnRow       string
 	drawnSpans     []ctlSpan
@@ -73,6 +75,12 @@ type Model struct {
 	// Choices for a chat with no profile to remember them on (the demo).
 	effortChoice   string
 	noSearchChoice bool
+	computerChoice bool
+
+	// desk is the model's own computer (agent_desk.go), nil when no
+	// bangboo was found; deskWhy then says how to get one.
+	desk    Desk
+	deskWhy string
 
 	// The agent (see agent.go): the folder the model works in and the system
 	// prompt that says so; models that said they cannot call tools; the calls

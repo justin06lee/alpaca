@@ -32,6 +32,9 @@ func (m *Model) requestTools() []client.Tool {
 	if m.toolsOn() {
 		tools = agent.Tools()
 	}
+	if m.computerOn() {
+		tools = append(tools, agent.DeskTools()...)
+	}
 	if m.settingsGrant && !m.noTools[m.sess.Model] {
 		tools = append(tools, agent.SettingsTools()...)
 	}
@@ -43,6 +46,9 @@ func (m *Model) requestTools() []client.Tool {
 func (m *Model) planCall(call client.ToolCall) agent.Plan {
 	if agent.IsSettingsTool(call.Function.Name) {
 		return agent.PlanSettings(call, m.settingsGrant)
+	}
+	if agent.IsDeskTool(call.Function.Name) {
+		return m.planDesk(call)
 	}
 	if m.work == nil {
 		return agent.Refuse(call, errors.New("this chat has no folder to work in; only the settings tools are available"))
