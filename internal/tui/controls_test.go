@@ -51,9 +51,11 @@ func TestArrowsAndVimKeysDriveTheControls(t *testing.T) {
 	m.Update(runes("l"))
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if m.ctlFocus != 2 {
-		t.Fatalf("after l, →, →: focus %d, want 2 (web search)", m.ctlFocus)
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.ctlFocus != 3 {
+		t.Fatalf("after l, →, →, →: focus %d, want 3 (settings, the last)", m.ctlFocus)
 	}
+	m.Update(runes("h"))
 	m.Update(runes("h"))
 	if m.ctlFocus != 1 {
 		t.Fatalf("after h: focus %d, want 1 (effort)", m.ctlFocus)

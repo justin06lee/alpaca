@@ -167,6 +167,10 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyCtrlP:
 		return m, m.openModelPicker()
 
+	case tea.KeyCtrlO:
+		m.leaveControls()
+		return m, m.openSettings("")
+
 	case tea.KeyCtrlS:
 		return m, m.openSessionPicker()
 

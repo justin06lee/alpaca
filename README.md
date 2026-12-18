@@ -194,7 +194,8 @@ default; `--set` beats them all for one run. Load settings restart the model
 on its next reply; sampling settings apply to the next reply. `extra-args`
 passes any other `llama-server` flag through, except those that would undo
 the engine's privacy — its address, key, tools, web UI or downloads. In a
-chat, `/settings` opens the same list as a panel; settings live in
+chat, `ctrl+o` opens the same list as a panel, where `←`/`→` tweak a value in
+place; settings live in
 `settings.json`, and a linked server's are changed with `--profile`.
 
 | Older setting | Default | |
@@ -514,10 +515,12 @@ thinking off for any model with a thinking switch.
 
 Slash commands do the same things, plus `/search <query>` when the server has
 search enabled: `/model`, `/new`, `/sessions`, `/system`, `/retry`, `/copy`,
-`/clear`, `/search`, `/graph`, `/stats`, `/help`, `/quit`. `/settings` opens
-llama.cpp's settings for the chat's model (`tab` switches to all models): `↑`/`↓`
-or `j`/`k` move, `enter` edits a value or lays out its choices, `x` clears it,
-and `/` narrows the list.
+`/clear`, `/search`, `/graph`, `/stats`, `/help`, `/quit`. `ctrl+o` (or `/settings`,
+or **settings** at the end of the composer's controls) opens llama.cpp's
+settings for the chat's model; `tab` switches to all models. `↑`/`↓` or `j`/`k`
+move; `←`/`→` or `h`/`l` change the value in place — a number steps, a switch
+flips, a choice moves along — and it saves when you stop; `enter` types a value
+instead; `x` clears it; `c` shows only what you have changed; `/` finds one.
 
 `/system <text>` sets the system prompt. It is remembered for that server, so
 every new chat there starts with it — the transcript says so at the top — until

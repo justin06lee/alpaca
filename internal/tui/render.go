@@ -498,7 +498,15 @@ func (m *Model) statusBar() string {
 		}
 	}
 
-	return pad + truncate(strings.Join(parts, styleMuted.Render(" · ")), avail)
+	left := truncate(strings.Join(parts, styleMuted.Render(" · ")), avail)
+	if m.ctlNoSettings && m.ctlFocus < 0 {
+		// The controls row had no room for settings: say where they are.
+		const hint = "ctrl+o settings"
+		if gap := avail - lipgloss.Width(left) - len(hint); gap >= 3 {
+			left += strings.Repeat(" ", gap) + styleFaint.Render(hint)
+		}
+	}
+	return pad + left
 }
 
 // contentWidth is the usable width inside the chat pane, after the pane's

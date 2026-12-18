@@ -35,6 +35,8 @@ type settingsPanel struct {
 
 	filter    string
 	filtering bool
+	// changedOnly lists only the settings that have a value set.
+	changedOnly bool
 
 	// editing is a typed value in progress; choosing picks one of choices.
 	editing  bool
@@ -42,6 +44,13 @@ type settingsPanel struct {
 	choosing bool
 	choices  []string
 	choice   int
+
+	// nudged are values stepped with ←/→ and not saved yet; gen numbers
+	// every change, and latest is the newest change to each setting, so an
+	// answer to an older one is not shown over a newer one.
+	nudged map[string]string
+	gen    int
+	latest map[string]int
 
 	busy bool
 	// note says what the last change did; bad marks a failure, and
@@ -60,6 +69,7 @@ type settingsLoadedMsg struct {
 type settingsSavedMsg struct {
 	model string
 	key   string
+	gen   int
 	unset bool
 	view  settings.View
 	err   error
@@ -91,7 +101,7 @@ func loadSettings(c *client.Client, model string) tea.Cmd {
 	}
 }
 
-func saveSetting(c *client.Client, model, key, value string, unset bool) tea.Cmd {
+func saveSetting(c *client.Client, model, key, value string, unset bool, gen int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -103,7 +113,7 @@ func saveSetting(c *client.Client, model, key, value string, unset bool) tea.Cmd
 			set = map[string]string{key: value}
 		}
 		view, err := c.UpdateSettings(ctx, model, set, clear)
-		return settingsSavedMsg{model: model, key: key, unset: unset, view: view, err: err}
+		return settingsSavedMsg{model: model, key: key, gen: gen, unset: unset, view: view, err: err}
 	}
 }
 
@@ -123,10 +133,12 @@ func (m *Model) handleSettingsLoaded(msg settingsLoadedMsg) tea.Cmd {
 
 func (m *Model) handleSettingsSaved(msg settingsSavedMsg) tea.Cmd {
 	p := m.settings
-	if p == nil || msg.model != p.model {
+	if p == nil || msg.model != p.model || msg.gen != p.latest[msg.key] {
+		// Gone, or overtaken by a newer change to the same setting.
 		return nil
 	}
 	p.busy = false
+	delete(p.nudged, msg.key)
 	if msg.err != nil {
 		p.note, p.bad = msg.err.Error(), true
 		return nil
@@ -168,6 +180,9 @@ func (p *settingsPanel) refilter() {
 			if want != "" && !strings.Contains(e.Key, want) && !inGroup {
 				continue
 			}
+			if _, pending := p.nudged[e.Key]; p.changedOnly && e.Value == "" && !pending {
+				continue
+			}
 			p.rows = append(p.rows, i)
 		}
 	}
@@ -204,6 +219,18 @@ func (p *settingsPanel) layerValue(e settings.Entry) string {
 
 func (m *Model) handleSettingsKey(msg tea.KeyMsg) tea.Cmd {
 	p := m.settings
+	// Keys typed or repeated quickly can arrive as one run of letters;
+	// outside a text field each is a key of its own.
+	if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !p.editing && !p.filtering {
+		var cmds []tea.Cmd
+		for _, r := range msg.Runes {
+			if m.settings == nil {
+				break
+			}
+			cmds = append(cmds, m.handleSettingsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}))
+		}
+		return tea.Batch(cmds...)
+	}
 	key := msg.String()
 
 	if p.editing {
@@ -288,6 +315,19 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) tea.Cmd {
 		p.move(len(p.rows))
 	case "/":
 		p.filtering = true
+	case "c":
+		p.changedOnly = !p.changedOnly
+		p.refilter()
+	case "left", "h":
+		if p.busy && p.nudged == nil {
+			return nil
+		}
+		return m.nudgeSelected(-1)
+	case "right", "l", " ":
+		if p.busy && p.nudged == nil {
+			return nil
+		}
+		return m.nudgeSelected(1)
 	case "tab":
 		if p.chatModel == "" {
 			return nil
@@ -297,7 +337,7 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) tea.Cmd {
 		} else {
 			p.model = ""
 		}
-		p.loaded, p.note = false, ""
+		p.loaded, p.note, p.nudged = false, "", nil
 		return loadSettings(m.client, p.model)
 	case "x", "delete", "backspace":
 		e, ok := p.selected()
@@ -309,7 +349,7 @@ func (m *Model) handleSettingsKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		return m.settingsChange(e, "", true)
-	case "enter", "e", "l", "right":
+	case "enter", "e":
 		e, ok := p.selected()
 		if !ok || p.busy {
 			return nil
@@ -349,7 +389,8 @@ func (m *Model) settingsChange(e settings.Entry, value string, unset bool) tea.C
 		}
 	}
 	p.busy, p.note, p.quiet = true, "", false
-	return saveSetting(m.client, p.model, e.Key, value, unset)
+	delete(p.nudged, e.Key)
+	return saveSetting(m.client, p.model, e.Key, value, unset, p.bump(e.Key))
 }
 
 func (p *settingsPanel) scopeLabel() string {
@@ -453,7 +494,7 @@ func (p *settingsPanel) keysLine(width int) string {
 	case p.filtering:
 		keys = [][2]string{{"type", "to narrow"}, {"enter", "keep it"}, {"esc", "clear"}}
 	default:
-		keys = [][2]string{{"↑↓", "move"}, {"enter", "change"}, {"x", "clear"}, {"/", "find"}}
+		keys = [][2]string{{"←→", "adjust"}, {"enter", "type"}, {"x", "clear"}, {"c", "changed"}, {"/", "find"}}
 		if p.chatModel != "" {
 			keys = append(keys, [2]string{"tab", "model/all"})
 		}
@@ -468,21 +509,34 @@ func (p *settingsPanel) keysLine(width int) string {
 
 // bodyLines is the grouped list, scrolled to keep the selection in view.
 func (p *settingsPanel) bodyLines(width, rows int) []string {
-	if p.filtering || p.filter != "" {
-		cursor := ""
-		if p.filtering {
-			cursor = styleStatusKey.Render("▏")
+	if p.filtering || p.filter != "" || p.changedOnly {
+		var head string
+		if p.filtering || p.filter != "" {
+			head = styleStatusKey.Render("/ ") + styleControl.Render(p.filter)
+			if p.filtering {
+				head += styleStatusKey.Render("▏")
+			}
+		}
+		if p.changedOnly {
+			if head != "" {
+				head += styleFaint.Render("  ·  ")
+			}
+			head += styleMuted.Render("changed only") + styleFaint.Render("  c shows all")
 		}
 		rows--
 		lines := p.listLines(width, rows)
-		return append([]string{styleStatusKey.Render("/ ") + styleControl.Render(p.filter) + cursor}, lines...)
+		return append([]string{head}, lines...)
 	}
 	return p.listLines(width, rows)
 }
 
 func (p *settingsPanel) listLines(width, rows int) []string {
 	if len(p.rows) == 0 {
-		return fillLines([]string{styleFaint.Render("no setting matches")}, rows)
+		empty := "no setting matches"
+		if p.changedOnly && p.filter == "" {
+			empty = "nothing changed " + p.scopeLabel() + " — every setting is at its default"
+		}
+		return fillLines([]string{styleFaint.Render(empty)}, rows)
 	}
 	// Every line, group headings included, and which line each row is on.
 	type line struct {
@@ -551,6 +605,9 @@ func (p *settingsPanel) entryLine(e settings.Entry, selected bool, keyW, valW, s
 			}
 		}
 		value = strings.Join(parts, "  ")
+	case p.nudged[e.Key] != "":
+		value = styleStatusKey.Render(truncate(p.nudged[e.Key], valW))
+		source = styleFaint.Render("saving…")
 	case e.Value != "":
 		value = styleStatusKey.Render(truncate(e.Value, valW))
 		source = styleMuted.Render(sourceWord(e.Source))
