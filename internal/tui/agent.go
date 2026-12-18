@@ -44,14 +44,24 @@ func (m *Model) toolsOn() bool {
 // system prompt ahead of the user's when the tools go with it.
 func (m *Model) wire() []client.Message {
 	msgs := m.sess.Wire()
-	if !m.toolsOn() {
+	prompt := ""
+	if m.toolsOn() {
+		prompt = m.workPrompt
+	}
+	if m.computerOn() {
+		if prompt == "" {
+			prompt = "You are alpaca, an assistant on the user's machine."
+		}
+		prompt += "\n" + agent.DeskPrompt
+	}
+	if prompt == "" {
 		return msgs
 	}
 	if len(msgs) > 0 && msgs[0].Role == client.RoleSystem {
-		msgs[0].Content = m.workPrompt + "\n\n" + msgs[0].Content
+		msgs[0].Content = prompt + "\n\n" + msgs[0].Content
 		return msgs
 	}
-	return append([]client.Message{{Role: client.RoleSystem, Content: m.workPrompt}}, msgs...)
+	return append([]client.Message{{Role: client.RoleSystem, Content: prompt}}, msgs...)
 }
 
 // toolDoneMsg is a call that finished; gen is the agent turn it belongs to.
@@ -117,7 +127,7 @@ func (m *Model) nextTool() tea.Cmd {
 // needsYes reports whether a call waits for the user under the current
 // permission mode and what they have already said always to.
 func (m *Model) needsYes(p agent.Plan) bool {
-	return m.permMode.Asks(p) && !m.allowed[p.Name()]
+	return m.permMode.Asks(p) && !m.allowed[p.AllowKey()]
 }
 
 // SetPermissions starts the chat in a permission mode.
@@ -135,6 +145,12 @@ func (m *Model) runTool(p agent.Plan) tea.Cmd {
 		access := m.settingsAccess()
 		return tea.Batch(func() tea.Msg {
 			return toolDoneMsg{gen: gen, result: agent.RunSettings(ctx, p, access)}
+		}, m.spinner.Tick)
+	}
+	if p.IsDesk() {
+		desk := m.desk
+		return tea.Batch(func() tea.Msg {
+			return toolDoneMsg{gen: gen, result: agent.RunDesk(ctx, p, desk)}
 		}, m.spinner.Tick)
 	}
 	return tea.Batch(func() tea.Msg {
@@ -197,7 +213,7 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) tea.Cmd {
 		if m.allowed == nil {
 			m.allowed = map[string]bool{}
 		}
-		m.allowed[p.Name()] = true
+		m.allowed[p.AllowKey()] = true
 		return m.runTool(p)
 	case "shift+tab":
 		return m.cyclePermMode()
@@ -307,7 +323,8 @@ func (m *Model) renderToolTurn(i int, msg client.Message) string {
 	if shown.detail == "" {
 		return head
 	}
-	return head + "\n" + padLines(renderDetail(shown.detail, call.Function.Name == agent.ToolRun, width-2, toolDetailMax), 2)
+	output := call.Function.Name == agent.ToolRun || agent.IsDeskTool(call.Function.Name)
+	return head + "\n" + padLines(renderDetail(shown.detail, output, width-2, toolDetailMax), 2)
 }
 
 // recalled is what a saved tool turn can still say about itself.
@@ -358,7 +375,8 @@ func (m *Model) approvalBody(inner int) string {
 	var b strings.Builder
 	b.WriteString(styleToolMark.Render("●") + " " + styleToolTitle.Render(truncate(p.Title, inner-2)))
 	switch {
-	case p.Name() == agent.ToolRun:
+	case p.Name() == agent.ToolRun || p.Name() == agent.ToolDeskShell || p.Name() == agent.ToolDeskType ||
+		(p.Name() == agent.ToolDeskScreen && p.Preview != ""):
 		// The command itself, bright: it is the thing being agreed to. A
 		// short one-line command is already whole in the title.
 		if !strings.Contains(p.Preview, "\n") && lipgloss.Width(p.Title) <= inner-2 {
@@ -376,6 +394,12 @@ func (m *Model) approvalBody(inner int) string {
 		agent.ToolRead: "reads", agent.ToolList: "listings", agent.ToolSearch: "searches",
 		agent.ToolSetSettings: "settings changes",
 	}[p.Name()]
+	switch p.AllowKey() {
+	case "desk":
+		kind = "desk actions"
+	case "desktop":
+		kind = "actions on your desktop"
+	}
 	keys := []string{
 		styleStatusKey.Render("y") + styleMuted.Render(" yes"),
 		styleStatusKey.Render("a") + styleMuted.Render(" always allow "+kind+" in this chat"),

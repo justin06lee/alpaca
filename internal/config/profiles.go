@@ -46,6 +46,9 @@ type Profile struct {
 	Effort string `json:"effort,omitempty"`
 	// NoSearch withholds permission for the model to search the web.
 	NoSearch bool `json:"no_search,omitempty"`
+	// Computer gives the model its own computer, a desk on the user's
+	// hollow host through bangboo, in every chat on this server.
+	Computer bool `json:"computer,omitempty"`
 
 	// Local marks the profile that stands for the Ollama daemon on this
 	// machine. It has no connect string and no routes: chat reaches it

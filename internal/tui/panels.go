@@ -100,6 +100,16 @@ func (m *Model) helpOverlay(base string) string {
 	return overlay(base, popup, x, y)
 }
 
+// helpKey pads a help row's key to its column, keeping a space after one
+// that fills it.
+func helpKey(k string) string {
+	k = fmt.Sprintf("%-18s", k)
+	if !strings.HasSuffix(k, " ") {
+		k += " "
+	}
+	return k
+}
+
 func helpContent() string {
 	var b strings.Builder
 	b.WriteString(stylePickerTitle.Render("keys"))
@@ -124,7 +134,7 @@ func helpContent() string {
 		{"click a bubble", "read that message · e edits it · ←/→ its ✦ branches"},
 		{"drag to select", "highlight any text on screen; copies on release"},
 		{"", ""},
-		{"y · a · n", "allow a write, edit or command · always · no"},
+		{"y · a · n", "allow a change, command or desk action · always · no"},
 		{"wheel · pgup/pgdn", "scroll (ctrl+u/ctrl+d: half a page)"},
 		{"?", "toggle this help"},
 	} {
@@ -132,7 +142,7 @@ func helpContent() string {
 			b.WriteString("\n")
 			continue
 		}
-		b.WriteString(styleStatusKey.Render(fmt.Sprintf("%-18s", row[0])) + styleMuted.Render(row[1]))
+		b.WriteString(styleStatusKey.Render(helpKey(row[0])) + styleMuted.Render(row[1]))
 		b.WriteString("\n")
 	}
 
@@ -150,10 +160,10 @@ func helpContent() string {
 		{"/search <query>", "search the web and add the results here"},
 		{"/graph", "map the whole conversation tree, summarized"},
 		{"/graph model", "choose the summarizing model, or name one"},
-		{"/stats", "show connection and token details"},
+		{"/computer · /stats", "the model's own desk on or off · connection details"},
 		{"/help · /quit", "this screen · exit"},
 	} {
-		b.WriteString(styleStatusKey.Render(fmt.Sprintf("%-18s", row[0])) + styleMuted.Render(row[1]))
+		b.WriteString(styleStatusKey.Render(helpKey(row[0])) + styleMuted.Render(row[1]))
 		b.WriteString("\n")
 	}
 

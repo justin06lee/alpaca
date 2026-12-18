@@ -15,8 +15,9 @@ const (
 	// edit, a command — and before looking outside the project. Reading,
 	// listing and searching the project just happen.
 	Ask Mode = "ask"
-	// AutoEdit lets writes and edits inside the project go ahead; commands
-	// and anything outside the project still ask.
+	// AutoEdit lets writes and edits inside the project go ahead, and
+	// actions on the model's own desk; commands and anything outside the
+	// project still ask.
 	AutoEdit Mode = "auto-edit"
 	// Yolo never asks.
 	Yolo Mode = "yolo"
@@ -70,6 +71,11 @@ func (m Mode) Asks(p Plan) bool {
 		return true
 	case AutoEdit:
 		if (p.Name() == ToolWrite || p.Name() == ToolEdit) && !p.outside {
+			return false
+		}
+		// The desk is the model's own computer, not this machine; the
+		// user's shared desktop is this machine.
+		if p.desk && !p.local {
 			return false
 		}
 	}

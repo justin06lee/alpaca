@@ -154,6 +154,8 @@ func demoChat(w http.ResponseWriter, r *http.Request) {
 		last := req.Messages[len(req.Messages)-1]
 		if last.Role == RoleTool {
 			reply, searched = demoAfterTool(last.Content), false
+		} else if c, say := demoDeskCall(prompt, req.Tools); c != nil {
+			call, reply, searched = c, say, false
 		} else if c, say := demoToolCall(prompt); c != nil {
 			call, reply, searched = c, say, false
 		}
@@ -338,6 +340,20 @@ func demoToolCall(prompt string) (*ToolCall, string) {
 	return nil, ""
 }
 
+// demoDeskCall plays the model reaching for its own computer, when the chat
+// has it switched on and the prompt asks for the web.
+func demoDeskCall(prompt string, tools []Tool) (*ToolCall, string) {
+	offered := false
+	for _, t := range tools {
+		offered = offered || t.Function.Name == "desk_open"
+	}
+	if !offered || !hasWord(prompt, "browse", "website", "web", "desk", "computer", "online") {
+		return nil, ""
+	}
+	return &ToolCall{ID: "call_demo", Type: "function", Function: ToolCallFunction{Name: "desk_open", Arguments: `{"url":"example.com"}`}},
+		"I'll open it on my desk. "
+}
+
 // demoAfterTool answers once a call's result is back.
 func demoAfterTool(result string) string {
 	switch {
@@ -345,6 +361,8 @@ func demoAfterTool(result string) string {
 		return "Understood, I left it alone. What would you like instead?"
 	case strings.HasPrefix(result, "Wrote "):
 		return "Done: I created `hello-from-alpaca.txt` with a one-line greeting."
+	case strings.Contains(result, "Example Domain"):
+		return "The page is **Example Domain**: a placeholder site for documentation examples."
 	case strings.Contains(result, "[exit code"):
 		return "That ran. The listing above is what's in the folder."
 	}

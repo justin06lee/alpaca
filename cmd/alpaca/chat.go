@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/alpaca/internal/computer"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/session"
 	"github.com/justin06lee/alpaca/internal/tui"
@@ -47,6 +49,9 @@ a model and /remove deletes one, on whichever machine you are chatting with.
 The model works in the folder chat was started in: it can read, list and
 search its files on its own, and asks before it writes or edits a file or
 runs a command. The files stay here even when the model runs elsewhere.
+
+The computer control (or /computer) gives the model a desk of its own, a
+Linux VM on your hollow host: see alpaca computer --help.
 
 `, "\n"))
 	}
@@ -131,6 +136,7 @@ runs a command. The files stay here even when the model runs elsewhere.
 	if err := workHere(ui, *noTools, mode); err != nil {
 		return err
 	}
+	defer giveComputer(ui)()
 	// Mouse cell motion is what makes the wheel scroll the transcript and
 	// drag-selection possible. The terminal's own click-drag selection is
 	// captured as a consequence, so the interface provides its own: drag to
@@ -226,6 +232,37 @@ func workHere(ui *tui.Model, noTools bool, mode agent.Mode) error {
 	}
 	ui.SetPermissions(mode)
 	return ui.WithWorkspace(dir)
+}
+
+// giveComputer finds bangboo and gives the chat a computer of its own,
+// started only when the model first reaches for its desk. The desk is named
+// after the folder, and closed when the chat ends.
+// What it returns closes the desk the chat left running and stops bangboo.
+func giveComputer(ui *tui.Model) func() {
+	setup, _, err := computer.Find()
+	if err != nil {
+		why := "no computer: install bangboo (phaethon install) and give it a hollow host — alpaca computer says more"
+		if !errors.Is(err, computer.ErrNotSetUp) {
+			why = err.Error()
+		}
+		ui.WithComputer(nil, why)
+		return func() {}
+	}
+	dir, _ := os.Getwd()
+	c := computer.New(setup, computer.DeskName(dir))
+	ui.WithComputer(c, "")
+	return func() {
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		closed, err := c.Finish(ctx)
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "the model's desk may still be running on its host (%v): alpaca computer lists it\n", err)
+		case closed != "":
+			fmt.Fprintf(os.Stderr, "closed the model's desk, %s\n", closed)
+		}
+	}
 }
 
 // permissionMode reads --permissions and --yolo.

@@ -226,6 +226,9 @@ Nothing leaves the machine unless you ask for it:
   `HF_TOKEN` when you set one, sent to Hugging Face alone.
 - **Web search**, when a server is started with `--search`, queries the
   SearXNG instance you host. Result pages are never fetched.
+- **The model's computer**, when you switch it on, talks to your own hollow
+  host through bangboo. The desk browses the web on the model's behalf, and
+  what it reads comes back into the conversation like any tool's output.
 - **On your own network**, `alpaca serve` announces itself over mDNS and asks
   your router to forward its port (`--no-mdns`, `--no-portmap` turn those off).
 
@@ -466,6 +469,55 @@ to one that would not ask, and the step goes ahead. `esc` stops a command that
 is running. Every chat starts in `ask`; `alpaca chat --permissions auto-edit`
 starts in another mode, and `alpaca chat --yolo` in yolo.
 
+#### A computer of its own
+
+The model can have its own computer: a **desk**, a small Linux VM with a
+screen, Chromium, a terminal, python3 and git, on a machine you run. It is not
+your machine and not the project folder, so it can browse, log in, install
+things and run programs without touching either. Desks come from the same
+three programs that give Claude Code and the others a computer:
+[hollow](https://github.com/justin06lee/hollow) runs the VMs on any Linux box
+with KVM (or a Mac), [bangboo](https://github.com/justin06lee/bangboo) is what
+an agent talks to, and [phaethon](https://github.com/justin06lee/phaethon)
+installs both:
+
+```sh
+phaethon install            # bangboo and hollow, and tells alpaca where bangboo is
+phaethon host add MACHINE   # make a Linux machine with KVM a host
+alpaca computer             # check: where bangboo is, its hosts, running desks
+```
+
+alpaca finds bangboo on its own (the PATH, `~/.local/bin`), or where
+`alpaca computer set PATH` points it. Then switch **computer** on in the
+composer's controls, or type `/computer`. The choice is remembered per server.
+While it is on, each request carries eleven more tools, cut down so a small
+local model can follow them:
+
+| Tool | What it does |
+| --- | --- |
+| `desk_new` | Starts the desk (about 20 seconds), or reattaches to it |
+| `desk_open` · `desk_page` | Opens a page, reads the page: text with numbered links, buttons and fields |
+| `desk_click` · `desk_type` | Clicks a numbered element, types into a numbered field |
+| `desk_screen` | The screen itself: clicks at coordinates, keys, scrolling, screenshots |
+| `desk_shell` | A command on the desk (Alpine, user `bot`, passwordless sudo) |
+| `desk_read_file` · `desk_write_file` | Files on the desk |
+| `desk_view` | A link for you to watch the desk live and take it over |
+| `desk_close` | Stops the desk |
+
+In `ask` each desk action waits for your `y`, and `a` allows every desk action
+for the rest of the chat. In `auto edits` they just happen, since the desk is
+the model's own machine. `yolo` asks nothing. Your own desktop, which bangboo
+reaches only while you share it (`bangboo local share`), always asks short of
+yolo. Logins stay out of the conversation: the model types `{{github}}` and
+the host fills in the password you stored with `bangboo secret set`.
+
+Each folder's chats get their own desk, named `alpaca-` and the folder's name.
+It stays up for the whole chat and is closed when the chat ends, whether or not
+the model remembered to close it. Screenshots are saved in
+`~/.config/alpaca/screens`, with the newest 60 kept. alpaca does not send them to
+the model yet, so for now the model works from page text and command output,
+which is what bangboo recommends for web work anyway.
+
 #### Letting the model change llama.cpp settings
 
 The model can read and change the [settings](#settings) of the model it runs
@@ -502,8 +554,10 @@ keeps it out while leaving the client's tools in.
 The composer's foot holds the controls: the model, how hard a reasoning
 model thinks (**effort**: auto, off, low, medium, high), how much it may do in
 the folder before asking (**permissions**, see
-[Working in a folder](#working-in-a-folder)), and whether it may search the
-web. Press `↓` from the last line of your message to step onto
+[Working in a folder](#working-in-a-folder)), whether it has a
+[computer of its own](#a-computer-of-its-own), and whether it may search the
+web. On a narrow screen the computer control makes way while it is off, and
+`/computer` still reaches it. Press `↓` from the last line of your message to step onto
 them: `←`/`→` or `h`/`l` move along the row, `enter` (or `↓`/`j`) opens one and
 lays its choices out in the row, `esc` (or `↑`/`k`) goes back. A click works
 too, and the first three have their own keys below; each server remembers its
@@ -518,8 +572,8 @@ thinking off for any model with a thinking switch.
 | `ctrl+p` | Switch model — a popup over the chat |
 | `ctrl+t` | Cycle thinking effort: auto, off, low, medium, high |
 | `shift+tab` | Cycle permissions: ask all, ask, auto edits, yolo |
-| `y` / `a` / `n` | Allow a write, edit or command · always in this chat · decline |
-| `↓` from the last line | Step onto the controls — model, effort, permissions, search |
+| `y` / `a` / `n` | Allow a write, edit, command or desk action · always in this chat · decline |
+| `↓` from the last line | Step onto the controls — model, effort, permissions, computer, search |
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
 | `ctrl+r` | Regenerate the last reply |
@@ -664,6 +718,8 @@ alpaca ask --local "question" same, with the models on this machine
 alpaca models                 list models on the linked server, or this machine
 alpaca show <model>           everything about a model, and how it runs
 alpaca config                 llama.cpp's settings: list, get, set, unset, reset
+alpaca computer               the model's own computer: bangboo, its hosts, desks
+alpaca computer set PATH      use this bangboo (phaethon runs it for you)
 alpaca status                 show the engine, the models, and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network
@@ -731,6 +787,8 @@ server.json      this machine's identity and API key   (serve)
 certs/           self-signed certificate and key       (serve)
 profiles.json    linked servers, and this machine      (clients)
 sessions/        saved chats                           (clients)
+computer.json    where bangboo is, if set by hand       (alpaca computer set)
+screens/         the model's desk screenshots, newest 60
 ```
 
 Each model directory holds its weights (or links to them) and a `model.json`
