@@ -131,7 +131,9 @@ poking at it never mixes fake conversations into your real history.
 - **Only GGUF.** Anything that is not a GGUF model file is refused after
   download. A model sharded across `-00001-of-0000N` files is fetched whole; a
   vision projector (`mmproj`) in the same repository comes along, so the model
-  can read images.
+  can read images. Speculative-decoding sidecars beside a model (`mtp-…`,
+  `dflash-…`, drafts) are never taken for it, and a file holding only a few of
+  its model's layers is refused.
 - **Gated Hugging Face repositories** need `HF_TOKEN` set to an access token.
   It is sent to Hugging Face only, never to a CDN or any other host.
 - `--name` installs under a name of your choosing; `--profile NAME` installs on

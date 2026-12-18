@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/justin06lee/alpaca/internal/gguf"
 	"github.com/justin06lee/alpaca/internal/models"
 	"github.com/justin06lee/alpaca/internal/settings"
 )
@@ -433,6 +434,13 @@ func (m *Manager) plan(model *models.Model) (*launch, error) {
 // spawn starts llama-server for a model. It returns at once; p.ready closes
 // when the model has loaded or failed to.
 func (m *Manager) spawn(model *models.Model, l *launch) (*proc, error) {
+	// A sidecar installed before alpaca knew to refuse one: llama.cpp would
+	// only crash on it, without a word about why.
+	if info, err := gguf.ReadFile(model.Path()); err == nil && info.IsPartial() {
+		return nil, &StatusError{Status: http.StatusUnprocessableEntity, Message: fmt.Sprintf(
+			"%s is not a whole model: its file holds %d of the model's %d layers, a speculative-decoding sidecar. "+
+				"Remove it (alpaca remove %s) and install the repository's main weights", model.Name, info.BlocksPresent, info.BlockCount, model.Name)}
+	}
 	port, err := freePort()
 	if err != nil {
 		return nil, err
@@ -510,7 +518,14 @@ func (p *proc) waitReady() error {
 	for {
 		select {
 		case <-p.done:
-			return p.failure("llama-server exited while loading " + p.model.Name)
+			what := "llama-server exited while loading " + p.model.Name
+			var exit *exec.ExitError
+			if errors.As(p.waitErr, &exit) && exit.ExitCode() == -1 {
+				// Killed by a signal: a crash, which llama.cpp does not
+				// explain in its log.
+				what = fmt.Sprintf("llama-server crashed (%s) while loading %s; this llama.cpp build (%s) may not support it", exit.ProcessState.String(), p.model.Name, Build)
+			}
+			return p.failure(what)
 		case <-deadline.C:
 			return p.failure(fmt.Sprintf("%s did not finish loading within %s", p.model.Name, loadTimeout))
 		case <-tick.C:

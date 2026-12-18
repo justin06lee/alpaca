@@ -500,3 +500,32 @@ func mustTime(s string) (t time.Time) {
 	t, _ = time.Parse(time.RFC3339, s)
 	return t
 }
+
+// Speculative-decoding sidecars sit beside a model with its name and a
+// quantization in theirs; they are never offered or picked as the model.
+func TestSidecarsAreNotModels(t *testing.T) {
+	files := []HFFile{
+		{Path: "Qwen3.8-Flash-Next-Q2_K-00001-of-00002.gguf", Size: 10 << 20},
+		{Path: "Qwen3.8-Flash-Next-Q2_K-00002-of-00002.gguf", Size: 83 << 30},
+		{Path: "mtp-Qwen3.8-Flash-Next-Q4_0.gguf", Size: 2 << 30},
+		{Path: "dflash-Qwen3.8-Flash-Next-Q8_0.gguf", Size: 650 << 20},
+		{Path: "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf", Size: 600 << 20},
+	}
+	groups, vision := GroupQuants(files)
+	if len(groups) != 1 || groups[0].Quant != "Q2_K" || !vision {
+		t.Fatalf("groups = %+v, vision %v; want only Q2_K, with vision", groups, vision)
+	}
+	if q := PreferredQuant(groups); q != "Q2_K" {
+		t.Errorf("picked %s", q)
+	}
+	for _, name := range []string{"mtp-x-Q4_0.gguf", "dflash2-x.gguf", "draft-x.gguf", "sub/eagle3_x.gguf"} {
+		if !IsSidecarFile(name) {
+			t.Errorf("%s not taken for a sidecar", name)
+		}
+	}
+	for _, name := range []string{"Qwen3-8B-Q4_K_M.gguf", "mtproto-7b.gguf", "drafter-7b-Q4_0.gguf"} {
+		if IsSidecarFile(name) {
+			t.Errorf("%s taken for a sidecar", name)
+		}
+	}
+}
