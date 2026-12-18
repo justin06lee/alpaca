@@ -38,10 +38,11 @@ alpaca computer add takes. /computer add CODE does the same from a chat.
 `, "\n"))
 	}
 	name := fs.String("name", "", "")
-	if err := parseFlags(fs, args); err != nil {
+	// --name reads the same before or after the code.
+	flags, rest := separateFlags(fs, args)
+	if err := parseFlags(fs, flags); err != nil {
 		return err
 	}
-	rest := fs.Args()
 	if len(rest) == 0 {
 		return computerStatus()
 	}
@@ -59,12 +60,15 @@ alpaca computer add takes. /computer add CODE does the same from a chat.
 		if err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		fmt.Printf("  added %s\n", h.Name)
+		// Ask it something real: an address on file says nothing about
+		// whether a hollow answers there.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if url, err := hosts.Reach(ctx, h.Name); err != nil {
-			fmt.Printf("  added %s, but it is not answering: %v\n", h.Name, err)
-		} else {
-			fmt.Printf("  added %s, answering at %s\n", h.Name, url)
+		if c, err := computer.New(""); err == nil {
+			if status, _, err := c.Status(ctx); err == nil {
+				fmt.Println(indent(hostLines(status, h.Name)))
+			}
 		}
 		fmt.Println("  In a chat, switch the computer on in the composer's controls, or type /computer.")
 		return nil
@@ -134,6 +138,25 @@ func computerStatus() error {
 	}
 	fmt.Println("\n  In a chat, switch the computer on in the composer's controls, or type /computer.")
 	return nil
+}
+
+// hostLines picks one host's lines out of the status of them all: the line
+// that starts with its name, and the indented ones under it.
+func hostLines(status, name string) string {
+	var out []string
+	in := false
+	for _, line := range strings.Split(status, "\n") {
+		switch {
+		case strings.HasPrefix(line, name+" "):
+			in = true
+		case !strings.HasPrefix(line, " "):
+			in = false
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func indent(s string) string {
