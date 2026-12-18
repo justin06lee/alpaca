@@ -84,6 +84,11 @@ type Info struct {
 	SplitCount int
 	SplitIndex int
 
+	// BlockCount is the model's number of layers, as its header says, and
+	// BlocksPresent how many of them this file has tensors for.
+	BlockCount    int
+	BlocksPresent int
+
 	// Sampling defaults the publisher recommends, when the file carries them.
 	Temperature *float64
 	TopK        *int
@@ -201,13 +206,10 @@ func read(r io.Reader, full bool) (Info, *Detail, error) {
 		blocks = map[string]bool{}
 	)
 	for i := uint64(0); i < tensors; i++ {
-		if full {
-			if name := rd.str(); strings.HasPrefix(name, "blk.") {
-				n, _, _ := strings.Cut(strings.TrimPrefix(name, "blk."), ".")
-				blocks[n] = true
-			}
-		} else {
-			rd.skipString()
+		// Names are short; reading them tells which layers the file holds.
+		if name := rd.str(); strings.HasPrefix(name, "blk.") {
+			n, _, _ := strings.Cut(strings.TrimPrefix(name, "blk."), ".")
+			blocks[n] = true
 		}
 		dims := rd.u32()
 		if rd.err == nil && dims > maxDimensions {
@@ -261,7 +263,11 @@ func read(r io.Reader, full bool) (Info, *Detail, error) {
 			info.ContextLength = n
 		}
 		_, info.HasPooling = values[arch+".pooling_type"]
+		if n, ok := asInt(values[arch+".block_count"]); ok {
+			info.BlockCount = n
+		}
 	}
+	info.BlocksPresent = len(blocks)
 	if f, ok := asFloat(values["general.sampling.temp"]); ok {
 		info.Temperature = &f
 	}
@@ -298,6 +304,7 @@ func interesting(key string) bool {
 		strings.HasPrefix(key, "split."),
 		key == "tokenizer.chat_template",
 		strings.HasSuffix(key, ".context_length"),
+		strings.HasSuffix(key, ".block_count"),
 		strings.HasSuffix(key, ".pooling_type"):
 		return true
 	}
@@ -328,6 +335,15 @@ func (i Info) IsEmbedding() bool {
 	// decoder architecture but gains a pooling type and loses its chat
 	// template.
 	return i.HasPooling && i.ChatTemplate == ""
+}
+
+// IsPartial reports a file holding only a few of its model's layers: a
+// speculative-decoding sidecar (a multi-token-prediction head, a draft)
+// that names the whole model in its header. llama.cpp cannot run one on
+// its own. The first shard of a split model holds no layers either, so a
+// split file never counts.
+func (i Info) IsPartial() bool {
+	return i.SplitCount <= 1 && i.BlockCount >= 4 && i.BlocksPresent*2 < i.BlockCount
 }
 
 // IsProjector reports a multimodal projector: the vision half of a model,

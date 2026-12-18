@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -116,7 +117,17 @@ func nextLink(header string) string {
 	return ""
 }
 
-// groupGGUF sorts a listing into models and vision projectors.
+// sidecarFile matches the extra weights repositories ship beside a model for
+// speculative decoding — multi-token-prediction heads, DFlash and EAGLE
+// drafts. They are GGUF files with the model's own name in them, but only a
+// layer or two of it: loaded on their own, llama.cpp crashes.
+var sidecarFile = regexp.MustCompile(`(?i)^(mtp|dflash\d*|eagle\d*|draft|nextn)[-_.]`)
+
+// IsSidecarFile reports a file name that is a speculative-decoding sidecar.
+func IsSidecarFile(name string) bool { return sidecarFile.MatchString(path.Base(name)) }
+
+// groupGGUF sorts a listing into models and vision projectors, leaving out
+// speculative-decoding sidecars, which are neither.
 func groupGGUF(entries []hfEntry) (groups []hfGroup, projectors []hfEntry) {
 	byPrefix := map[string]*hfGroup{}
 	var order []string
@@ -126,6 +137,9 @@ func groupGGUF(entries []hfEntry) (groups []hfGroup, projectors []hfEntry) {
 		}
 		if strings.Contains(strings.ToLower(path.Base(e.Path)), "mmproj") {
 			projectors = append(projectors, e)
+			continue
+		}
+		if IsSidecarFile(e.Path) {
 			continue
 		}
 		key := e.Path

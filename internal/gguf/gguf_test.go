@@ -153,3 +153,40 @@ func TestReadFileOnRealModels(t *testing.T) {
 			info.Quantization(), info.ContextLength, info.IsEmbedding(), info.SupportsTools())
 	}
 }
+
+// A file with one of a model's 49 layers is a sidecar, not a model; a whole
+// model, a model with no layer count, and the empty first shard of a split
+// are not.
+func TestIsPartial(t *testing.T) {
+	sidecar := gguftest.New().
+		String("general.architecture", "qwen4exp").String("general.type", "model").
+		U32("qwen4exp.block_count", 49).U32("qwen4exp.nextn_predict_layers", 1).
+		Tensor("blk.48.nextn.eh_proj.weight", 64, 64).Tensor("blk.48.attn_q.weight", 64, 64).
+		Bytes()
+	whole := gguftest.New().
+		String("general.architecture", "llama").U32("llama.block_count", 4).
+		Tensor("blk.0.attn_q.weight", 8, 8).Tensor("blk.1.attn_q.weight", 8, 8).
+		Tensor("blk.2.attn_q.weight", 8, 8).Tensor("blk.3.attn_q.weight", 8, 8).
+		Bytes()
+	firstShard := gguftest.New().
+		String("general.architecture", "llama").U32("llama.block_count", 40).
+		U32("split.count", 2).U32("split.no", 0).
+		Bytes()
+	for name, c := range map[string]struct {
+		data []byte
+		want bool
+	}{
+		"sidecar":     {sidecar, true},
+		"whole":       {whole, false},
+		"first shard": {firstShard, false},
+		"no layers":   {gguftest.Chat("llama"), false},
+	} {
+		info, err := Read(bytes.NewReader(c.data))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := info.IsPartial(); got != c.want {
+			t.Errorf("%s: IsPartial = %v (blocks %d of %d), want %v", name, got, info.BlocksPresent, info.BlockCount, c.want)
+		}
+	}
+}

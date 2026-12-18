@@ -284,6 +284,11 @@ func (in *installer) run(ctx context.Context, p *plan) (*Model, error) {
 		os.RemoveAll(stage)
 		return nil, fmt.Errorf("%s is a vision projector, not a model; install the model it belongs to", p.source)
 	}
+	if info.IsPartial() {
+		os.RemoveAll(stage)
+		return nil, fmt.Errorf("%s holds %d of the model's %d layers: it is a speculative-decoding sidecar "+
+			"(a multi-token-prediction head or a draft), not a model; install the repository's main weights", p.source, info.BlocksPresent, info.BlockCount)
+	}
 
 	m := &Model{
 		Name:          p.name,
