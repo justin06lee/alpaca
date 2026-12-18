@@ -29,7 +29,8 @@ type hfEntry struct {
 // preferredQuants is the order a quantization is picked in when the
 // reference names none: the usual sweet spot of size against quality first.
 var preferredQuants = []string{
-	"Q4_K_M", "UD-Q4_K_XL", "Q4_K_S", "IQ4_XS", "Q4_0", "Q5_K_M", "Q5_K_S",
+	"Q4_K_M", "UD-Q4_K_XL", "Q4_K_S", "Q4_K", "IQ4_XS", "UD-IQ4_XS", "IQ4_NL",
+	"UD-IQ4_NL", "Q4_0", "Q4_1", "Q5_K_M", "Q5_K_S",
 	"Q6_K", "Q8_0", "MXFP4", "MXFP4_MOE", "BF16", "F16",
 }
 
@@ -117,14 +118,33 @@ func nextLink(header string) string {
 	return ""
 }
 
-// sidecarFile matches the extra weights repositories ship beside a model for
-// speculative decoding — multi-token-prediction heads, DFlash and EAGLE
-// drafts. They are GGUF files with the model's own name in them, but only a
-// layer or two of it: loaded on their own, llama.cpp crashes.
-var sidecarFile = regexp.MustCompile(`(?i)^(mtp|dflash\d*|eagle\d*|draft|nextn)[-_.]`)
+// sidecarWord names the extra weights repositories ship beside a model for
+// speculative decoding — multi-token-prediction heads, DFlash, DSpark and
+// EAGLE drafts. They are GGUF files with the model's own name in them, but
+// only a layer or two of it: loaded on their own, llama.cpp crashes.
+var sidecarWord = regexp.MustCompile(`(?i)^(mtp|dflash\d*|dspark\d*|eagle\d*|draft|nextn)([-_.]|$)`)
 
-// IsSidecarFile reports a file name that is a speculative-decoding sidecar.
-func IsSidecarFile(name string) bool { return sidecarFile.MatchString(path.Base(name)) }
+// IsSidecarFile reports a file that is not the model itself: a
+// speculative-decoding sidecar, by its name or the folder it is in, or an
+// importance matrix, which is calibration data for quantizing.
+func IsSidecarFile(name string) bool {
+	if strings.Contains(strings.ToLower(path.Base(name)), "imatrix") {
+		return true
+	}
+	for _, part := range strings.Split(name, "/") {
+		if sidecarWord.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// sidecarRepo matches a repository that holds only a draft model, like
+// …-DFlash or …-EAGLE3: a helper for another model, not one to chat with.
+var sidecarRepo = regexp.MustCompile(`(?i)(^|[-_.])(mtp|dflash\d*|dspark\d*|eagle\d*|draft)([-_.]|$)`)
+
+// IsSidecarRepo reports a repository name that is a draft-model helper.
+func IsSidecarRepo(name string) bool { return sidecarRepo.MatchString(path.Base(name)) }
 
 // groupGGUF sorts a listing into models and vision projectors, leaving out
 // speculative-decoding sidecars, which are neither.

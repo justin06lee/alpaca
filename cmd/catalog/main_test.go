@@ -36,3 +36,16 @@ func TestNameFor(t *testing.T) {
 		t.Errorf("family %q", got)
 	}
 }
+
+func TestNameParams(t *testing.T) {
+	for name, want := range map[string]int64{
+		"nvidia-nemotron-3.5-super-vl-120b-a12b-bf16": 120_000_000_000,
+		"qwen3.5-0.8b": 800_000_000,
+		"smollm2-360m": 360_000_000,
+		"bge-m3":       0,
+	} {
+		if got := nameParams(name); got != want {
+			t.Errorf("nameParams(%q) = %d, want %d", name, got, want)
+		}
+	}
+}

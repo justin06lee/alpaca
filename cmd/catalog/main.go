@@ -136,7 +136,8 @@ func gather(ctx context.Context) (*catalog.Catalog, error) {
 	groups := map[string][]hfModel{}
 	for _, m := range all {
 		name := nameFor(m)
-		if name == "" {
+		if name == "" || models.IsSidecarRepo(m.ID) {
+			// A draft model is a helper for another one, not a model to run.
 			continue
 		}
 		groups[name] = append(groups[name], m)
@@ -212,7 +213,22 @@ func entryFor(ctx context.Context, name string, m hfModel, alts []hfModel) (*cat
 	if err != nil {
 		return nil, err
 	}
-	quants, vision := models.GroupQuants(files)
+	// Hugging Face counts parameters from one file, which for a model
+	// split with its vision encoder can be that encoder alone; the size in
+	// the name is believed when it is the larger.
+	params := m.GGUF.Total
+	if n := nameParams(name); n > params {
+		params = n
+	}
+	all, vision := models.GroupQuants(files)
+	// A file far too small for the model at its quantization is not the
+	// model, whatever its name says: listed, it would install a fragment.
+	var quants []models.QuantGroup
+	for _, q := range all {
+		if models.PlausibleSize(q.Quant, q.Size, params) {
+			quants = append(quants, q)
+		}
+	}
 	if len(quants) == 0 {
 		return nil, errors.New("no GGUF files an install can pick")
 	}
@@ -227,7 +243,7 @@ func entryFor(ctx context.Context, name string, m hfModel, alts []hfModel) (*cat
 		Repo:         m.ID,
 		Author:       strings.SplitN(m.ID, "/", 2)[0],
 		Base:         baseOf(m),
-		ParamCount:   m.GGUF.Total,
+		ParamCount:   params,
 		Params:       paramsFor(name, m.GGUF.Total),
 		Architecture: m.GGUF.Architecture,
 		Context:      m.GGUF.ContextLength,
@@ -336,6 +352,22 @@ func familyOf(name string) string {
 // own count is read from one file and can be off, so the name is believed
 // first.
 var nameSize = regexp.MustCompile(`(?:^|[-_.])(\d+(?:\.\d+)?)([bm])(?:-a(\d+(?:\.\d+)?)b)?(?:$|[-_.])`)
+
+// nameParams is the parameter count a name gives, or 0.
+func nameParams(name string) int64 {
+	m := nameSize.FindStringSubmatch(name)
+	if m == nil {
+		return 0
+	}
+	f, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0
+	}
+	if strings.EqualFold(m[2], "b") {
+		return int64(f * 1e9)
+	}
+	return int64(f * 1e6)
+}
 
 func paramsFor(name string, total int64) string {
 	if m := nameSize.FindStringSubmatch(name); m != nil {

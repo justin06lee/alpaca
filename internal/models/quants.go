@@ -57,3 +57,43 @@ func PreferredQuant(groups []QuantGroup) string {
 	}
 	return ""
 }
+
+// bitsPerWeight is the fewest bits a weight takes at a quantization, by
+// its label's family: llama.cpp keeps some tensors at higher precision, so
+// real files only ever come out larger than this.
+func bitsPerWeight(quant string) float64 {
+	q := strings.TrimPrefix(strings.ToUpper(quant), "UD-")
+	switch {
+	case q == "F32":
+		return 32
+	case q == "BF16", q == "F16":
+		return 16
+	case strings.HasPrefix(q, "MXFP4"):
+		return 4.25
+	case strings.HasPrefix(q, "TQ1"):
+		return 1.69
+	case strings.HasPrefix(q, "TQ2"):
+		return 2.06
+	}
+	digits := strings.TrimLeft(q, "IQ")
+	if digits == "" || digits[0] < '1' || digits[0] > '8' {
+		return 0
+	}
+	n := float64(digits[0] - '0')
+	if strings.HasPrefix(q, "IQ") {
+		return n + 0.06
+	}
+	return map[float64]float64{1: 1.5, 2: 2.6, 3: 3.4, 4: 4.5, 5: 5.5, 6: 6.56, 7: 7, 8: 8.5}[n]
+}
+
+// PlausibleSize reports whether a file of size bytes can hold a model of
+// params weights at that quantization. A file less than half the size it
+// should be is not the model: a draft head, a calibration file, a part.
+// With either number unknown there is nothing to judge, and it passes.
+func PlausibleSize(quant string, size, params int64) bool {
+	bpw := bitsPerWeight(quant)
+	if bpw == 0 || params <= 0 || size <= 0 {
+		return true
+	}
+	return float64(size) >= 0.5*float64(params)*bpw/8
+}

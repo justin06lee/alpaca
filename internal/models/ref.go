@@ -266,11 +266,19 @@ func QuantOf(file string) string {
 	if m := splitPart.FindStringSubmatch(path.Base(file)); m != nil {
 		base = m[1]
 	}
-	all := quantToken.FindAllStringSubmatch(base, -1)
-	if len(all) == 0 {
-		return ""
+	// The last label wins, and labels can sit side by side — in
+	// GLM-…-BF16-IQ1_M the model's own name ends in one — so each search
+	// starts on the separator the previous label ended at, not after it.
+	last := ""
+	for i := 0; i < len(base); {
+		loc := quantToken.FindStringSubmatchIndex(base[i:])
+		if loc == nil {
+			break
+		}
+		last = base[i+loc[2] : i+loc[3]]
+		i += loc[3]
 	}
-	return strings.ToUpper(all[len(all)-1][1])
+	return strings.ToUpper(last)
 }
 
 // stemName turns a file name into a model name: no extension, no shard
