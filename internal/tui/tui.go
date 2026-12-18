@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/alpaca/internal/computer"
 	"github.com/justin06lee/alpaca/internal/config"
 	"github.com/justin06lee/alpaca/internal/session"
 )
@@ -77,8 +78,11 @@ type Model struct {
 	noSearchChoice bool
 	computerChoice bool
 
-	// desk is the model's own computer (agent_desk.go).
-	desk Desk
+	// desk is the model's own computer (agent_desk.go); devices are the
+	// machines last found for its list, nil before the first look.
+	desk       Desk
+	devices    []computer.Device
+	devicesGen int
 
 	// The agent (see agent.go): the folder the model works in and the system
 	// prompt that says so; models that said they cannot call tools; the calls
@@ -141,6 +145,7 @@ type Model struct {
 
 	mode     pickerKind
 	pick     picker
+	pickHit  pickHit
 	showHelp bool
 	// settings is the open /settings panel, or nil.
 	settings *settingsPanel
@@ -432,6 +437,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case toolDoneMsg:
 		return m, m.toolDone(msg)
 
+	case devicesMsg:
+		return m, m.gotDevices(msg)
+
+	case hostConnectedMsg:
+		return m, m.hostConnected(msg)
+
 	case tickMsg:
 		if !m.streaming {
 			return m, nil
@@ -618,7 +629,7 @@ func (m *Model) viewFrame() string {
 		return m.helpOverlay(base)
 	case m.settings != nil:
 		return m.settingsOverlay(base)
-	case m.mode == pickerModel, m.mode == pickerGraphModel:
+	case m.mode == pickerModel, m.mode == pickerGraphModel, m.mode == pickerComputer:
 		return m.modelPopover(base)
 	case m.mode == pickerSession:
 		return m.sessionSidebar(base)

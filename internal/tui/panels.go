@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -24,21 +25,45 @@ func panel(content string, outerWidth int) string {
 // modelPopover floats the model picker over the conversation instead of
 // replacing it: choosing a model is a small decision, and the chat underneath
 // is the context it is made in.
+// pickHit is where the open list's rows sit on screen, for clicks.
+type pickHit struct {
+	top, left, right int
+	rows             int
+}
+
+// clickPicker chooses the row of the open list under a click.
+func (m *Model) clickPicker(x, y int) tea.Cmd {
+	h := m.pickHit
+	row := y - h.top
+	if row < 0 || row >= h.rows || x < h.left || x >= h.right {
+		return nil
+	}
+	m.pick.cursor = m.pick.offset + row
+	return m.choosePicked()
+}
+
 func (m *Model) modelPopover(base string) string {
 	outer := clampInt(m.width*60/100, 46, 72)
 	if m.width < outer+4 || m.height < 14 {
-		return m.pick.view(m.width, m.height) // no room to float; take the screen
+		// No room to float; take the screen. Its rows start under the
+		// title and its rule.
+		view := m.pick.view(m.width, m.height)
+		m.pickHit = pickHit{top: 2, left: 0, right: m.width, rows: minInt(maxInt(1, m.height-4), len(m.pick.visible)-m.pick.offset)}
+		return view
 	}
 	inner := outer - 4
 	rows := clampInt(m.height-11, 3, 12)
 
 	lines := []string{m.pick.headerLine(inner), ""}
-	lines = append(lines, m.pick.itemLines(inner, rows)...)
+	items := m.pick.itemLines(inner, rows)
+	lines = append(lines, items...)
 	lines = append(lines, "", m.pick.footerLine(inner))
 
 	popup := panel(strings.Join(lines, "\n"), outer)
 	x := (m.width - outer) / 2
 	y := maxInt(2, (m.height-(len(lines)+2))/2)
+	// Inside the border: the title, a blank line, then the rows.
+	m.pickHit = pickHit{top: y + 3, left: x + 1, right: x + outer - 1, rows: minInt(len(items), len(m.pick.visible)-m.pick.offset)}
 	return overlay(base, popup, x, y)
 }
 
@@ -160,7 +185,7 @@ func helpContent() string {
 		{"/search <query>", "search the web and add the results here"},
 		{"/graph", "map the whole conversation tree, summarized"},
 		{"/graph model", "choose the summarizing model, or name one"},
-		{"/computer · /stats", "the model's own desk (on, off, add CODE) · details"},
+		{"/computer · /stats", "where the model's own desk runs · connection details"},
 		{"/help · /quit", "this screen · exit"},
 	} {
 		b.WriteString(styleStatusKey.Render(helpKey(row[0])) + styleMuted.Render(row[1]))

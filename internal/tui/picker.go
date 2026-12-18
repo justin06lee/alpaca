@@ -13,6 +13,7 @@ const (
 	pickerModel
 	pickerSession
 	pickerGraphModel
+	pickerComputer
 )
 
 type pickerItem struct {

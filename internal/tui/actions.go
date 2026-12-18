@@ -203,6 +203,9 @@ func (m *Model) choosePicked() tea.Cmd {
 	case pickerGraphModel:
 		return m.setGraphModel(item.id)
 
+	case pickerComputer:
+		return m.chooseComputer(item)
+
 	case pickerSession:
 		if item.id == m.sess.ID {
 			return nil

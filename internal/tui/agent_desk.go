@@ -1,20 +1,24 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/alpaca/internal/computer"
 	"github.com/justin06lee/alpaca/internal/config"
 )
 
-// The model's own computer: a desk on the user's hollow host. The
-// composer's computer control switches it on for the chat (remembered per
-// server, like web search); while it is on, every request carries the desk
-// tools and the system prompt says how to use them. It needs a host, which
-// /computer add takes from a connect code.
+// The model's own computer: a desk on one of the user's machines. The
+// composer's computer control opens a list of where desks can run — the
+// hosts alpaca has and the machines on the tailnet — and picking one
+// switches the computer on there (remembered, like web search). While it is
+// on, every request carries the desk tools and the system prompt says how
+// to use them.
 
 // Desk is the computer the chat drives.
 type Desk interface {
@@ -23,10 +27,22 @@ type Desk interface {
 	Ready() bool
 	// AddHost adds a hollow host from its connect code, and names it.
 	AddHost(code string) (string, error)
+	// Hosts are the hosts alpaca has, and Chosen the one desks start on.
+	Hosts() []string
+	Chosen() string
+	Choose(name string) error
+	// Devices looks for machines a desk could run on; it takes seconds.
+	Devices(ctx context.Context) []computer.Device
+	// Connect adds a device that runs hollow as a host, and names it.
+	Connect(ctx context.Context, d computer.Device) (string, error)
 }
 
-// noHostHelp says how to give the model a computer.
-const noHostHelp = "no computer yet: it needs a hollow host — /computer add <connect code> (hollow connect prints one on the machine that runs the desks)"
+const (
+	// computerOffID is the picker's first row.
+	computerOffID = "\x00off"
+	// devicesLookingID is the row shown while the network is asked.
+	devicesLookingID = "\x00looking"
+)
 
 // WithComputer gives the chat a computer.
 func (m *Model) WithComputer(desk Desk) { m.desk = desk }
@@ -57,45 +73,50 @@ func (m *Model) setComputer(on bool) tea.Cmd {
 			return nil
 		})
 	}
-	if on {
-		return m.setStatus("computer: on — the model has a desk of its own, a Linux VM with a browser and a terminal", false)
+	if !on {
+		return m.setStatus("computer: off", false)
 	}
-	return m.setStatus("computer: off", false)
+	where := "a desk of its own"
+	if host := m.desk.Chosen(); host != "" {
+		where = "a desk of its own on " + host
+	}
+	return m.setStatus("computer: on — the model has "+where+", a Linux VM with a browser and a terminal", false)
 }
 
-// computerControl is the control as the row draws it.
+// computerControl is the control as the row draws it: the host desks run
+// on while it is on.
 func (m *Model) computerControl() control {
-	switch {
-	case !m.computerReady():
-		return control{kind: ctlComputer, value: "no computer", off: true}
-	case m.computerChosen():
-		return control{kind: ctlComputer, label: "computer", value: "on"}
+	if !m.computerChosen() || !m.computerReady() {
+		return control{kind: ctlComputer, label: "computer", value: "off"}
 	}
-	return control{kind: ctlComputer, label: "computer", value: "off"}
+	if host := m.desk.Chosen(); host != "" {
+		return control{kind: ctlComputer, label: "computer", value: host}
+	}
+	return control{kind: ctlComputer, label: "computer", value: "on"}
 }
 
-// computerCommand is /computer: on, off, add <connect code>, or with
-// nothing a toggle.
+// computerCommand is /computer: with nothing it opens the list of where
+// desks can run; on, off and add <connect code> do what they say.
 func (m *Model) computerCommand(arg string) tea.Cmd {
 	word, rest, _ := strings.Cut(strings.TrimSpace(arg), " ")
-	if strings.EqualFold(word, "add") {
-		return m.addComputerHost(strings.TrimSpace(rest))
-	}
-	if !m.computerReady() {
-		return m.setStatus(noHostHelp, true)
-	}
 	switch strings.ToLower(word) {
-	case "on", "yes":
-		return m.setComputer(true)
+	case "":
+		return m.openComputerPicker()
+	case "add":
+		return m.addComputerHost(strings.TrimSpace(rest))
 	case "off", "no":
 		return m.setComputer(false)
-	case "":
-		return m.setComputer(!m.computerChosen())
+	case "on", "yes":
+		if !m.computerReady() {
+			return m.openComputerPicker()
+		}
+		return m.setComputer(true)
 	}
 	return m.setStatus("usage: /computer [on|off|add <connect code>]", true)
 }
 
-// addComputerHost adds a hollow host and switches the computer on.
+// addComputerHost adds a hollow host by its connect code and puts the
+// model's desks there.
 func (m *Model) addComputerHost(code string) tea.Cmd {
 	if m.desk == nil {
 		return m.setStatus("this chat has no computer to add a host to", true)
@@ -107,20 +128,168 @@ func (m *Model) addComputerHost(code string) tea.Cmd {
 	if err != nil {
 		return m.setStatus("could not add that host: "+err.Error(), true)
 	}
-	m.setComputer(true)
-	return m.setStatus("added "+name+" — computer: on, the model can start a desk there", false)
+	return m.useHost(name)
 }
 
-// computerMenu opens the control, or says how to set the computer up.
-func (m *Model) computerMenu() (*controlMenu, tea.Cmd) {
-	if !m.computerReady() {
-		return nil, m.setStatus(noHostHelp, true)
+// useHost puts the model's desks on a host alpaca has and switches the
+// computer on.
+func (m *Model) useHost(name string) tea.Cmd {
+	if err := m.desk.Choose(name); err != nil {
+		return m.setStatus(err.Error(), true)
 	}
-	menu := &controlMenu{kind: ctlComputer, items: []string{"on", "off"}, labels: []string{"on", "off"}, current: "off", cursor: 1}
-	if m.computerChosen() {
-		menu.cursor, menu.current = 0, "on"
+	m.devices = nil // what the list says of this host is stale now
+	return m.setComputer(true)
+}
+
+// devicesMsg is the machines found; gen is the look it answers.
+type devicesMsg struct {
+	gen     int
+	devices []computer.Device
+}
+
+// hostConnectedMsg is a device's hollow added as a host, or why not.
+type hostConnectedMsg struct {
+	device string
+	name   string
+	err    error
+}
+
+// openComputerPicker lists where desks can run. What is already known
+// shows at once; the network is asked again behind it.
+func (m *Model) openComputerPicker() tea.Cmd {
+	if m.desk == nil {
+		return m.setStatus("this chat has no computer", true)
 	}
-	return menu, nil
+	m.pick = newPicker(pickerComputer, "The model's computer", m.computerItems(true))
+	m.mode = pickerComputer
+	// Start on what is in force.
+	want := computerOffID
+	if m.computerOn() {
+		want = "host:" + m.desk.Chosen()
+	}
+	for i, item := range m.pick.items {
+		if item.id == want {
+			m.pick.cursor = i
+		}
+	}
+	m.devicesGen++
+	gen, desk := m.devicesGen, m.desk
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return devicesMsg{gen: gen, devices: desk.Devices(ctx)}
+	}
+}
+
+// gotDevices fills the open list with what the network answered.
+func (m *Model) gotDevices(msg devicesMsg) tea.Cmd {
+	if msg.gen != m.devicesGen {
+		return nil
+	}
+	m.devices = msg.devices
+	if m.devices == nil {
+		m.devices = []computer.Device{}
+	}
+	if m.mode != pickerComputer {
+		return nil
+	}
+	cur, _ := m.pick.selected()
+	filter := m.pick.filter
+	m.pick = newPicker(pickerComputer, m.pick.title, m.computerItems(false))
+	m.pick.filter = filter
+	m.pick.refilter()
+	for i, idx := range m.pick.visible {
+		if m.pick.items[idx].id == cur.id {
+			m.pick.cursor = i
+		}
+	}
+	return nil
+}
+
+// computerItems are the list's rows: off, then every machine. Until the
+// network has answered, the hosts alpaca has stand in.
+func (m *Model) computerItems(looking bool) []pickerItem {
+	on, chosen := m.computerOn(), m.desk.Chosen()
+	items := []pickerItem{{id: computerOffID, title: "off"}}
+	if !on {
+		items[0].desc = "current"
+	}
+	if m.devices == nil {
+		for _, name := range m.desk.Hosts() {
+			items = append(items, hostItem(name, on && (chosen == name || chosen == "")))
+		}
+		if looking {
+			items = append(items, pickerItem{id: devicesLookingID, title: "looking for machines on your tailnet…"})
+		}
+		return items
+	}
+	for _, d := range m.devices {
+		title := d.Name
+		if d.Self {
+			title += " (this machine)"
+		}
+		switch {
+		case d.Host != "":
+			item := hostItem(d.Host, on && (chosen == d.Host || chosen == ""))
+			item.title = title
+			items = append(items, item)
+		case d.Running():
+			items = append(items, pickerItem{id: "device:" + d.Name, title: title, desc: "runs hollow"})
+		case !d.Online:
+			items = append(items, pickerItem{id: "device:" + d.Name, title: title, desc: "offline"})
+		default:
+			items = append(items, pickerItem{id: "device:" + d.Name, title: title, desc: "no hollow yet"})
+		}
+	}
+	return items
+}
+
+func hostItem(name string, current bool) pickerItem {
+	item := pickerItem{id: "host:" + name, title: name, desc: "ready"}
+	if current {
+		item.desc = "current"
+	}
+	return item
+}
+
+// chooseComputer applies a row of the list.
+func (m *Model) chooseComputer(item pickerItem) tea.Cmd {
+	switch {
+	case item.id == computerOffID:
+		return m.setComputer(false)
+	case item.id == devicesLookingID:
+		return nil
+	case strings.HasPrefix(item.id, "host:"):
+		return m.useHost(strings.TrimPrefix(item.id, "host:"))
+	}
+	name := strings.TrimPrefix(item.id, "device:")
+	for _, d := range m.devices {
+		if d.Name != name {
+			continue
+		}
+		switch {
+		case d.Running():
+			desk := m.desk
+			return tea.Batch(m.setStatus("asking "+d.Name+" for its connect code over ssh…", false), func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				host, err := desk.Connect(ctx, d)
+				return hostConnectedMsg{device: d.Name, name: host, err: err}
+			})
+		case !d.Online:
+			return m.setStatus(d.Name+" is offline", true)
+		}
+		return m.setStatus(d.Name+" does not run hollow yet: start hollow there (hollow serve), then pick it again", true)
+	}
+	return nil
+}
+
+// hostConnected finishes adding a device picked from the list.
+func (m *Model) hostConnected(msg hostConnectedMsg) tea.Cmd {
+	if msg.err != nil {
+		return m.setStatus(msg.err.Error(), true)
+	}
+	return m.useHost(msg.name)
 }
 
 // planDesk plans a desk call: refused while the computer is off, whatever
@@ -128,7 +297,7 @@ func (m *Model) computerMenu() (*controlMenu, tea.Cmd) {
 func (m *Model) planDesk(call client.ToolCall) agent.Plan {
 	switch {
 	case !m.computerReady():
-		return agent.Refuse(call, errors.New("there is no computer here yet: the user has to add a hollow host first, with /computer add <connect code>"))
+		return agent.Refuse(call, errors.New("there is no computer here yet: the user has to pick a machine for it first, with /computer"))
 	case !m.computerOn():
 		return agent.Refuse(call, errors.New("the computer is switched off in this chat; the user can switch it on in the composer's controls"))
 	}

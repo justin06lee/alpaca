@@ -1,1 +1,10 @@
-[]
+- id: p-2xxat1
+  says: "A download shows its progress: a line along the input box's edge"
+  scope: project
+  strength: lean
+  topic: feedback.progress-visible
+  source: review
+  evidence:
+    - project: alpaca
+      quote: "there should be like a loading bar and shi while it's downloading have that somewhere type shi. Maybe around the input box on js a line on the bottom or top idk"
+      at: 2026-12-16

@@ -461,12 +461,8 @@ func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
 		}
 		m.menu = menu
 	case ctlComputer:
-		menu, cmd := m.computerMenu()
-		if menu == nil {
-			m.leaveControls()
-			return cmd
-		}
-		m.menu = menu
+		m.leaveControls()
+		return m.openComputerPicker()
 	case ctlSearch:
 		if m.searchKnown && !m.searchOnServer {
 			m.leaveControls()
@@ -498,8 +494,6 @@ func (m *Model) chooseMenu(i int) tea.Cmd {
 		return m.setPermMode(agent.Mode(menu.items[i]))
 	case ctlSearch:
 		return m.setSearchAllowed(menu.items[i] == "on")
-	case ctlComputer:
-		return m.setComputer(menu.items[i] == "on")
 	}
 	return nil
 }

@@ -339,6 +339,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 			return m.clickTranscript(msg.X, msg.Y)
 		}
+		if m.mode != pickerNone && m.mode != pickerSession {
+			return m.clickPicker(msg.X, msg.Y)
+		}
 	}
 	return nil
 }
