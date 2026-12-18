@@ -57,10 +57,10 @@ type Model struct {
 	// The composer's controls (see controls.go): which one has the keyboard
 	// (-1 while typing), the open one's choices, the row as last drawn and
 	// where it sits on screen, and what the server said it can do.
-	ctlFocus       int
+	ctlFocus int
 	// ctlNoSettings is set while the row is too narrow for its settings
 	// control; ctrl+o is offered at its right end instead.
-	ctlNoSettings bool
+	ctlNoSettings  bool
 	menu           *controlMenu
 	drawnRow       string
 	drawnSpans     []ctlSpan
