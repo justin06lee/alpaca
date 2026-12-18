@@ -140,7 +140,10 @@ func usageMistake(fs *flag.FlagSet, msg string) error {
 
 func installOne(ctx context.Context, store *models.Store, ref, name string) (*models.Model, bool, error) {
 	if name == "" {
-		if install, as, ok := fromCatalog(ctx, ref); ok {
+		if install, as, size, ok := fromCatalog(ctx, ref); ok {
+			if !fitsHere(as, size) {
+				return nil, false, errNotFitting
+			}
 			fmt.Printf("installing %s  %s\n", as, stylesFor(os.Stdout).muted.Render("from "+install))
 			ref, name = install, as
 		} else {
@@ -409,10 +412,47 @@ func forgetLocalSettings(name string) {
 // fromCatalog looks a bare name up in alpaca's model catalogue. A name the
 // catalogue does not have, or a catalogue that cannot be reached, leaves the
 // reference to install as it is — from the Ollama library, for a bare name.
-func fromCatalog(ctx context.Context, ref string) (install, name string, ok bool) {
-	install, name, ok, err := catalog.Resolve(ctx, ref, "alpaca/"+buildVersion())
-	if err != nil {
-		return "", "", false
+func fromCatalog(ctx context.Context, ref string) (install, name string, size int64, ok bool) {
+	if !catalog.Candidate(ref) {
+		return "", "", 0, false
 	}
-	return install, name, ok
+	c, err := catalog.Load(ctx, "alpaca/"+buildVersion())
+	if err != nil {
+		return "", "", 0, false
+	}
+	e, quant, found := c.Find(ref)
+	if !found {
+		return "", "", 0, false
+	}
+	for _, q := range e.Quants {
+		if q.Quant == quant {
+			size = q.Size
+		}
+	}
+	return e.Ref(quant), e.InstallName(quant), size, true
+}
+
+// errNotFitting is an install the user turned down for being too big.
+var errNotFitting = errors.New("not installed: too big for this machine's memory")
+
+// fitsHere checks a model's size against this machine's memory before
+// downloading it. A model larger than the memory cannot run here, and the
+// download alone can be a hundred gigabytes: on a terminal the user says
+// whether to go ahead; anywhere else a warning is printed and it goes ahead.
+func fitsHere(name string, size int64) bool {
+	ram := machineMemory()
+	if ram <= 0 || size <= 0 || size < ram*9/10 {
+		return true
+	}
+	st := stylesFor(os.Stderr)
+	fmt.Fprintf(os.Stderr, "%s %s is %s, and this machine has %s of memory: it will not fit, and runs very slowly if at all.\n",
+		st.bad.Render("!"), name, client.HumanBytes(size), client.HumanBytes(ram))
+	fmt.Fprintf(os.Stderr, "  A smaller quantization or a smaller model will run: see %s\n", st.muted.Render("https://justin06lee.github.io/alpaca"))
+	if !isTerminal(os.Stdin) || !isTerminal(os.Stderr) {
+		return true
+	}
+	fmt.Fprint(os.Stderr, "  download it anyway? [y/N] ")
+	var answer string
+	fmt.Scanln(&answer)
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), "y")
 }

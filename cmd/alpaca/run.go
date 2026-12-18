@@ -121,7 +121,7 @@ func ensureInstalled(ctx context.Context, t *target, ref string) (string, error)
 	}
 	// Installed earlier under its catalogue name, like qwen3-8b for
 	// qwen3-8b:q4_k_m when that is the default.
-	if _, as, ok := fromCatalog(ctx, ref); ok {
+	if _, as, _, ok := fromCatalog(ctx, ref); ok {
 		if m, err := store.Get(as); err == nil {
 			return m.Name, ensureEngine(ctx)
 		}
