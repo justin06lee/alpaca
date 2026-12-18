@@ -19,8 +19,10 @@ func runComputer(args []string) error {
 alpaca computer — the model's own computer
 
   alpaca computer              the hosts alpaca knows, and the desks running
-  alpaca computer add CODE     add a hollow host from its connect code
-  alpaca computer scan         look for hollow hosts on your networks
+  alpaca computer scan         the machines on your tailnet, and which run hollow
+  alpaca computer add NAME     add one of them: its connect code is fetched over ssh
+  alpaca computer add CODE     add a host from a connect code you have
+  alpaca computer use NAME     start the model's desks on this host
   alpaca computer rm NAME      forget a host
 
 In a chat, the composer's computer control gives the model a desk: a small
@@ -30,8 +32,8 @@ under auto edits they just happen.
 
 Desks run on a hollow host (github.com/justin06lee/hollow): any Linux
 machine with KVM, or a Mac. Nothing else is installed here: alpaca talks to
-the host itself. On the host, hollow connect prints the connect code that
-alpaca computer add takes. /computer add CODE does the same from a chat.
+the host itself. In a chat, /computer lists the same machines to pick from.
+Where ssh cannot fetch a code, hollow connect on the host prints one.
 
   --name NAME   with add: call the host this instead of the name in its code
 
@@ -56,21 +58,20 @@ alpaca computer add takes. /computer add CODE does the same from a chat.
 			fs.Usage()
 			return errUsage
 		}
-		h, err := hosts.Add(strings.TrimSpace(rest[1]), *name)
+		return computerAdd(strings.TrimSpace(rest[1]), *name)
+	case "use":
+		if len(rest) != 2 {
+			fs.Usage()
+			return errUsage
+		}
+		c, err := computer.New("")
 		if err != nil {
 			return err
 		}
-		fmt.Printf("  added %s\n", h.Name)
-		// Ask it something real: an address on file says nothing about
-		// whether a hollow answers there.
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if c, err := computer.New(""); err == nil {
-			if status, _, err := c.Status(ctx); err == nil {
-				fmt.Println(indent(hostLines(status, h.Name)))
-			}
+		if err := c.Choose(rest[1]); err != nil {
+			return err
 		}
-		fmt.Println("  In a chat, switch the computer on in the composer's controls, or type /computer.")
+		fmt.Printf("  the model's desks start on %s\n", rest[1])
 		return nil
 	case "rm", "remove", "forget":
 		if len(rest) != 2 {
@@ -83,24 +84,103 @@ alpaca computer add takes. /computer add CODE does the same from a chat.
 		fmt.Printf("  forgot %s\n", rest[1])
 		return nil
 	case "scan":
+		c, err := computer.New("")
+		if err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		found := hosts.Scan(ctx, computer.HollowPort)
-		if len(found) == 0 {
-			fmt.Println("  no hollow host answered on your Tailscale or makima networks, or on this machine")
+		devices := c.Devices(ctx)
+		if len(devices) == 0 {
+			fmt.Println("  no machines found: Tailscale is not running here, and no hollow answered on this machine")
 			return nil
 		}
-		for _, f := range found {
-			state := "not added: run hollow connect there, then alpaca computer add CODE"
-			if f.Registered {
-				state = "added"
+		for _, d := range devices {
+			name := d.Name
+			if d.Self {
+				name += " (this machine)"
 			}
-			fmt.Printf("  %-16s %s  (hollow %s, via %s) — %s\n", f.Name, f.URL, f.Version, f.Via, state)
+			fmt.Printf("  %-34s %s\n", name, deviceState(d, c.Chosen()))
 		}
 		return nil
 	}
 	fs.Usage()
 	return errUsage
+}
+
+// deviceState is one machine's line in alpaca computer scan.
+func deviceState(d computer.Device, chosen string) string {
+	switch {
+	case d.Host != "" && d.Host == chosen:
+		return "added, and where desks start"
+	case d.Host != "":
+		return "added"
+	case d.Running():
+		return "runs hollow — alpaca computer add " + d.Name
+	case !d.Online:
+		return "offline"
+	}
+	return "no hollow yet"
+}
+
+// computerAdd adds a host from a connect code, or from the name of a machine
+// on the tailnet that runs hollow, whose code is fetched over ssh. The first
+// host added is where desks start.
+func computerAdd(what, name string) error {
+	c, err := computer.New("")
+	if err != nil {
+		return err
+	}
+	var added string
+	if strings.HasPrefix(what, "hollow1-") {
+		hosts, err := computer.OpenHosts()
+		if err != nil {
+			return err
+		}
+		h, err := hosts.Add(what, name)
+		if err != nil {
+			return err
+		}
+		added = h.Name
+		if c, err = computer.New(""); err != nil {
+			return err
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		var device *computer.Device
+		for _, d := range c.Devices(ctx) {
+			if strings.EqualFold(d.Name, what) {
+				device = &d
+				break
+			}
+		}
+		switch {
+		case device == nil:
+			return fmt.Errorf("%q is not a connect code, and no machine on your tailnet is called that: alpaca computer scan lists them", what)
+		case device.Host != "":
+			return fmt.Errorf("%s is already added, as %s", device.Name, device.Host)
+		case !device.Running():
+			return fmt.Errorf("%s does not run hollow yet", device.Name)
+		}
+		fmt.Printf("  asking %s for its connect code over ssh\n", device.Name)
+		if added, err = c.Connect(ctx, *device); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("  added %s\n", added)
+	if c.Chosen() == "" {
+		_ = c.Choose(added)
+	}
+	// Ask it something real: an address on file says nothing about
+	// whether a hollow answers there.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if status, _, err := c.Status(ctx); err == nil {
+		fmt.Println(indent(hostLines(status, added)))
+	}
+	fmt.Println("  In a chat, pick it in the composer's computer control, or type /computer.")
+	return nil
 }
 
 func computerStatus() error {

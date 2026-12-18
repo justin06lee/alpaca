@@ -142,6 +142,17 @@ func (c *Computer) AddHost(code string) (string, error) {
 	return h.Name, nil
 }
 
+// Hosts are the names of the hosts alpaca has.
+func (c *Computer) Hosts() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for _, h := range c.hosts.List() {
+		names = append(names, h.Name)
+	}
+	return names
+}
+
 // OnOwnDesktop reports that the model is on the user's own desktop.
 func (c *Computer) OnOwnDesktop() bool {
 	c.mu.Lock()
@@ -164,6 +175,12 @@ func (c *Computer) Call(ctx context.Context, tool string, args map[string]any) (
 	if tool == "desk_new" {
 		if name, _ := args["name"].(string); strings.TrimSpace(name) == "" && !isLocal(args) {
 			args["name"] = c.name
+		}
+		// The host the user picked, unless the model named one.
+		if host, _ := args["host"].(string); strings.TrimSpace(host) == "" {
+			if chosen := c.Chosen(); chosen != "" {
+				args["host"] = chosen
+			}
 		}
 	}
 	raw, err := json.Marshal(args)

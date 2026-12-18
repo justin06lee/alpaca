@@ -477,23 +477,35 @@ the project folder, so it can browse, install things and run programs without
 touching either.
 
 Desks run on a [hollow](https://github.com/justin06lee/hollow) host: any Linux
-machine with KVM, or a Mac, that runs hollow. That is the one thing alpaca
-cannot be for you, because it is another machine's job. Everything on this
-side is built into alpaca ([bangboo](https://github.com/justin06lee/bangboo),
-the part that talks to hosts, is compiled in), so there is nothing else to
-install here:
+machine with KVM, or a Mac, that runs hollow. Everything on this side is built
+into alpaca ([bangboo](https://github.com/justin06lee/bangboo), the part that
+talks to hosts, is compiled in), so there is nothing else to install here.
+
+Open the **computer** control at the composer's foot, or type `/computer`, and
+alpaca lists where desks can run: the hosts it already has, and every Linux
+machine and Mac on your Tailscale network, marked with whether hollow runs
+there. Pick one with the arrows and `enter`, or click it:
+
+- a machine that **runs hollow** is added on the spot: alpaca fetches its
+  connect code over ssh (as you, then as root), the way you would by hand;
+- a host alpaca already has becomes where the model's desks start;
+- **off** switches the computer off.
+
+The control then shows the host in use, and the choice is remembered. The same
+from the command line:
 
 ```sh
-alpaca computer scan        # hollow hosts on your Tailscale or makima networks
-alpaca computer add CODE    # add one: `hollow connect` on the host prints CODE
-alpaca computer             # the hosts alpaca knows, and the desks running
-alpaca computer rm NAME     # forget one
+alpaca computer scan        # the machines on your tailnet, and which run hollow
+alpaca computer add tenet   # add one by name: its code is fetched over ssh
+alpaca computer add CODE    # or from a connect code (`hollow connect` prints one)
+alpaca computer use tenet   # start the model's desks there
+alpaca computer             # the hosts alpaca has, and the desks running
+alpaca computer rm tenet    # forget one
 ```
 
-Then switch **computer** on in the composer's controls, or type `/computer`
-(`/computer add CODE` adds a host from inside a chat). The choice is
-remembered per server. While it is on, each request carries eleven more tools,
-cut down so a small local model can follow them:
+Where ssh cannot reach a machine, `/computer add CODE` adds it from a code you
+paste. While the computer is on, each request carries eleven more tools, cut
+down so a small local model can follow them:
 
 | Tool | What it does |
 | --- | --- |
@@ -557,7 +569,7 @@ the folder before asking (**permissions**, see
 [Working in a folder](#working-in-a-folder)), whether it has a
 [computer of its own](#a-computer-of-its-own), and whether it may search the
 web. On a narrow screen the computer control makes way while it is off, and
-`/computer` still reaches it. Press `↓` from the last line of your message to step onto
+`/computer` still opens its list. Press `↓` from the last line of your message to step onto
 them: `←`/`→` or `h`/`l` move along the row, `enter` (or `↓`/`j`) opens one and
 lays its choices out in the row, `esc` (or `↑`/`k`) goes back. A click works
 too, and the first three have their own keys below; each server remembers its
@@ -719,7 +731,8 @@ alpaca models                 list models on the linked server, or this machine
 alpaca show <model>           everything about a model, and how it runs
 alpaca config                 llama.cpp's settings: list, get, set, unset, reset
 alpaca computer               the model's own computer: its hosts and running desks
-alpaca computer add CODE      add a hollow host from its connect code (also scan, rm)
+alpaca computer scan          the machines on your tailnet, and which run hollow
+alpaca computer add NAME      add one as a host (or a connect code); also use, rm
 alpaca status                 show the engine, the models, and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network

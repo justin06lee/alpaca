@@ -13,6 +13,7 @@ require (
 	github.com/jackpal/gateway v1.2.0
 	github.com/jackpal/go-nat-pmp v1.0.2
 	github.com/justin06lee/bangboo v0.3.0
+	github.com/justin06lee/hollow v0.3.0
 	github.com/libp2p/zeroconf/v2 v2.2.0
 	github.com/muesli/termenv v0.16.0
 	golang.org/x/sys v0.51.0
@@ -35,7 +36,6 @@ require (
 	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/jezek/xgb v1.3.1 // indirect
-	github.com/justin06lee/hollow v0.3.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-localereader v0.0.1 // indirect
