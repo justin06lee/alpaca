@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/bangboo/desks"
 )
 
 type fakeDesk struct {
@@ -32,9 +33,23 @@ func deskCall(name, args string) client.ToolCall {
 }
 
 func TestDeskToolsAreDeclaredAndMapped(t *testing.T) {
+	// Every desk tool calls a tool the bangboo compiled in really has.
+	hosts, err := desks.OpenHosts(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, tool := range desks.NewSession(hosts).Tools() {
+		have[tool.Name] = true
+	}
+	for _, tool := range deskTools {
+		if !have[tool.bangboo] {
+			t.Errorf("%s calls bangboo's %s, which this bangboo does not have", tool.name, tool.bangboo)
+		}
+	}
 	tools := DeskTools()
-	if len(tools) != len(DeskBangbooTools()) {
-		t.Fatalf("%d declarations, %d mappings", len(tools), len(DeskBangbooTools()))
+	if len(tools) != len(deskTools) {
+		t.Fatalf("%d declarations, %d tools", len(tools), len(deskTools))
 	}
 	for _, tool := range tools {
 		name := tool.Function.Name

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -11,10 +12,12 @@ import (
 	"github.com/justin06lee/alpaca/internal/client"
 )
 
-// testDesk stands in for bangboo.
+// testDesk stands in for the computer. It has a host unless noHost is set,
+// until one is added.
 type testDesk struct {
-	mu    sync.Mutex
-	calls []string
+	mu     sync.Mutex
+	calls  []string
+	noHost bool
 }
 
 func (d *testDesk) Call(_ context.Context, tool string, _ map[string]any) (agent.DeskAnswer, error) {
@@ -25,7 +28,15 @@ func (d *testDesk) Call(_ context.Context, tool string, _ map[string]any) (agent
 }
 
 func (d *testDesk) OnOwnDesktop() bool { return false }
-func (d *testDesk) Where() string      { return "/fake/bangboo" }
+func (d *testDesk) Ready() bool        { return !d.noHost }
+
+func (d *testDesk) AddHost(code string) (string, error) {
+	if !strings.HasPrefix(code, "hollow1-") {
+		return "", errors.New("not a connect code")
+	}
+	d.noHost = false
+	return "tenet", nil
+}
 
 func (d *testDesk) called() []string {
 	d.mu.Lock()
@@ -45,7 +56,7 @@ func hasTool(tools []client.Tool, name string) bool {
 func TestTheComputerIsOffUntilSwitchedOn(t *testing.T) {
 	m, _ := agentModel(t)
 	desk := &testDesk{}
-	m.WithComputer(desk, "")
+	m.WithComputer(desk)
 	m.Update(tea.WindowSizeMsg{Width: 180, Height: 40})
 
 	if hasTool(m.requestTools(), agent.ToolDeskOpen) || strings.Contains(m.wire()[0].Content, "desk_new") {
@@ -73,7 +84,7 @@ func TestTheComputerIsOffUntilSwitchedOn(t *testing.T) {
 func TestDeskActionsAskThenAlwaysCoversThemAll(t *testing.T) {
 	m, _ := agentModel(t)
 	desk := &testDesk{}
-	m.WithComputer(desk, "")
+	m.WithComputer(desk)
 	m.setComputer(true)
 
 	m.input.SetValue("browse the website please")
@@ -106,19 +117,43 @@ func TestDeskActionsAskThenAlwaysCoversThemAll(t *testing.T) {
 	}
 }
 
-func TestNoComputerSaysHowToGetOne(t *testing.T) {
+func TestNoHostSaysHowToAddOneAndAddingSwitchesItOn(t *testing.T) {
 	m, _ := agentModel(t)
-	m.WithComputer(nil, "")
+	desk := &testDesk{noHost: true}
+	m.WithComputer(desk)
 	m.Update(tea.WindowSizeMsg{Width: 180, Height: 40})
 	if view := stripANSI(m.View()); !strings.Contains(view, "no computer") {
 		t.Fatalf("control:\n%s", view)
 	}
 	m.openControlMenu(ctlComputer)
-	if m.menu != nil || !strings.Contains(m.status, "phaethon install") {
+	if m.menu != nil || !strings.Contains(m.status, "/computer add") {
 		t.Fatalf("menu %v, status %q", m.menu, m.status)
 	}
+	// Chosen on an earlier day, with the host since removed: no tools go.
+	m.computerChoice = true
 	if hasTool(m.requestTools(), agent.ToolDeskNew) {
-		t.Error("desk tools with no computer")
+		t.Error("desk tools with no host")
+	}
+	m.computerChoice = false
+	if p := m.planCall(deskCallMsg(agent.ToolDeskNew, `{}`)); p.Err == nil || !strings.Contains(p.Err.Error(), "/computer add") {
+		t.Errorf("a desk call with no host: %v", p.Err)
+	}
+
+	m.runSlash("/computer add nonsense")
+	if !m.statusErr || desk.Ready() {
+		t.Fatalf("a bad code: status %q", m.status)
+	}
+	m.runSlash("/computer add hollow1-abc")
+	if !strings.Contains(m.status, "added tenet") || !m.computerOn() || !hasTool(m.requestTools(), agent.ToolDeskNew) {
+		t.Fatalf("after adding: status %q, on %v", m.status, m.computerOn())
+	}
+	m.runSlash("/computer off")
+	if m.computerOn() {
+		t.Error("/computer off left it on")
+	}
+	m.runSlash("/computer")
+	if !m.computerOn() {
+		t.Error("/computer did not toggle it on")
 	}
 }
 

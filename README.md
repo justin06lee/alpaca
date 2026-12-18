@@ -227,7 +227,7 @@ Nothing leaves the machine unless you ask for it:
 - **Web search**, when a server is started with `--search`, queries the
   SearXNG instance you host. Result pages are never fetched.
 - **The model's computer**, when you switch it on, talks to your own hollow
-  host through bangboo. The desk browses the web on the model's behalf, and
+  host and nothing else. The desk browses the web on the model's behalf, and
   what it reads comes back into the conversation like any tool's output.
 - **On your own network**, `alpaca serve` announces itself over mDNS and asks
   your router to forward its port (`--no-mdns`, `--no-portmap` turn those off).
@@ -472,26 +472,28 @@ starts in another mode, and `alpaca chat --yolo` in yolo.
 #### A computer of its own
 
 The model can have its own computer: a **desk**, a small Linux VM with a
-screen, Chromium, a terminal, python3 and git, on a machine you run. It is not
-your machine and not the project folder, so it can browse, log in, install
-things and run programs without touching either. Desks come from the same
-three programs that give Claude Code and the others a computer:
-[hollow](https://github.com/justin06lee/hollow) runs the VMs on any Linux box
-with KVM (or a Mac), [bangboo](https://github.com/justin06lee/bangboo) is what
-an agent talks to, and [phaethon](https://github.com/justin06lee/phaethon)
-installs both:
+screen, Chromium, a terminal, python3 and git. It is not your machine and not
+the project folder, so it can browse, install things and run programs without
+touching either.
+
+Desks run on a [hollow](https://github.com/justin06lee/hollow) host: any Linux
+machine with KVM, or a Mac, that runs hollow. That is the one thing alpaca
+cannot be for you, because it is another machine's job. Everything on this
+side is built into alpaca ([bangboo](https://github.com/justin06lee/bangboo),
+the part that talks to hosts, is compiled in), so there is nothing else to
+install here:
 
 ```sh
-phaethon install            # bangboo and hollow, and tells alpaca where bangboo is
-phaethon host add MACHINE   # make a Linux machine with KVM a host
-alpaca computer             # check: where bangboo is, its hosts, running desks
+alpaca computer scan        # hollow hosts on your Tailscale or makima networks
+alpaca computer add CODE    # add one: `hollow connect` on the host prints CODE
+alpaca computer             # the hosts alpaca knows, and the desks running
+alpaca computer rm NAME     # forget one
 ```
 
-alpaca finds bangboo on its own (the PATH, `~/.local/bin`), or where
-`alpaca computer set PATH` points it. Then switch **computer** on in the
-composer's controls, or type `/computer`. The choice is remembered per server.
-While it is on, each request carries eleven more tools, cut down so a small
-local model can follow them:
+Then switch **computer** on in the composer's controls, or type `/computer`
+(`/computer add CODE` adds a host from inside a chat). The choice is
+remembered per server. While it is on, each request carries eleven more tools,
+cut down so a small local model can follow them:
 
 | Tool | What it does |
 | --- | --- |
@@ -506,17 +508,15 @@ local model can follow them:
 
 In `ask` each desk action waits for your `y`, and `a` allows every desk action
 for the rest of the chat. In `auto edits` they just happen, since the desk is
-the model's own machine. `yolo` asks nothing. Your own desktop, which bangboo
-reaches only while you share it (`bangboo local share`), always asks short of
-yolo. Logins stay out of the conversation: the model types `{{github}}` and
-the host fills in the password you stored with `bangboo secret set`.
+the model's own machine. `yolo` asks nothing. Logins stay out of the
+conversation: the model types `{{github}}` and the host fills in a password
+stored there with `hollow secret set`.
 
 Each folder's chats get their own desk, named `alpaca-` and the folder's name.
 It stays up for the whole chat and is closed when the chat ends, whether or not
 the model remembered to close it. Screenshots are saved in
 `~/.config/alpaca/screens`, with the newest 60 kept. alpaca does not send them to
-the model yet, so for now the model works from page text and command output,
-which is what bangboo recommends for web work anyway.
+the model yet, so for now the model works from page text and command output.
 
 #### Letting the model change llama.cpp settings
 
@@ -718,8 +718,8 @@ alpaca ask --local "question" same, with the models on this machine
 alpaca models                 list models on the linked server, or this machine
 alpaca show <model>           everything about a model, and how it runs
 alpaca config                 llama.cpp's settings: list, get, set, unset, reset
-alpaca computer               the model's own computer: bangboo, its hosts, desks
-alpaca computer set PATH      use this bangboo (phaethon runs it for you)
+alpaca computer               the model's own computer: its hosts and running desks
+alpaca computer add CODE      add a hollow host from its connect code (also scan, rm)
 alpaca status                 show the engine, the models, and which servers are reachable
 alpaca profiles               list / remove / set default
 alpaca discover               find alpaca servers on this network
@@ -787,7 +787,7 @@ server.json      this machine's identity and API key   (serve)
 certs/           self-signed certificate and key       (serve)
 profiles.json    linked servers, and this machine      (clients)
 sessions/        saved chats                           (clients)
-computer.json    where bangboo is, if set by hand       (alpaca computer set)
+computer/        the hollow hosts desks run on, and their tokens
 screens/         the model's desk screenshots, newest 60
 ```
 

@@ -9,19 +9,27 @@ import (
 
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
+	"github.com/justin06lee/bangboo/desks"
 )
 
 // TestLiveDesk drives a real desk end to end through the desk tools. It
-// needs a bangboo that knows a hollow host, named by ALPACA_LIVE_BANGBOO
-// (BANGBOO_HOME passes through to it), and starts and closes one desk.
+// needs a folder holding a hosts.json with a hollow host that answers, named
+// by ALPACA_LIVE_HOSTS, and starts and closes one desk there.
 func TestLiveDesk(t *testing.T) {
-	bin := os.Getenv("ALPACA_LIVE_BANGBOO")
-	if bin == "" {
-		t.Skip("set ALPACA_LIVE_BANGBOO to a bangboo with a host to run this")
+	dir := os.Getenv("ALPACA_LIVE_HOSTS")
+	if dir == "" {
+		t.Skip("set ALPACA_LIVE_HOSTS to a folder with a hosts.json to run this")
 	}
 	t.Setenv("ALPACA_HOME", t.TempDir())
-	c := New(Setup{Command: bin, Args: []string{"mcp"}}, "alpaca-live-test")
-	defer c.Close()
+	c, err := New("alpaca-live-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := desks.OpenHosts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.hosts, c.sess = hosts, desks.NewSession(hosts)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -44,7 +52,7 @@ func TestLiveDesk(t *testing.T) {
 	defer func() {
 		closeCtx, done := context.WithTimeout(context.Background(), time.Minute)
 		defer done()
-		_, _ = c.Call(closeCtx, "desk_close", map[string]any{"desk": "alpaca-live-test"})
+		_, _ = c.Finish(closeCtx)
 	}()
 	step(agent.ToolDeskNew, `{}`)
 	r := step(agent.ToolDeskOpen, `{"url":"example.com"}`)

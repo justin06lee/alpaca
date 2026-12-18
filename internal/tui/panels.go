@@ -160,7 +160,7 @@ func helpContent() string {
 		{"/search <query>", "search the web and add the results here"},
 		{"/graph", "map the whole conversation tree, summarized"},
 		{"/graph model", "choose the summarizing model, or name one"},
-		{"/computer · /stats", "the model's own desk on or off · connection details"},
+		{"/computer · /stats", "the model's own desk (on, off, add CODE) · details"},
 		{"/help · /quit", "this screen · exit"},
 	} {
 		b.WriteString(styleStatusKey.Render(helpKey(row[0])) + styleMuted.Render(row[1]))

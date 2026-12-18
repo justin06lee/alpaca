@@ -1,11 +1,9 @@
-// Package computer is the model's own computer: bangboo, started as an MCP
-// server, driving desks on the user's hollow hosts. alpaca finds bangboo,
-// starts it the first time the model reaches for a desk, keeps it for the
-// chat, and saves the screenshots it sends back.
-//
-// The three programs are the user's: hollow runs the VMs, bangboo is what an
-// agent talks to, and phaethon installs both and tells harnesses — alpaca
-// among them, through `alpaca computer set` — where bangboo is.
+// Package computer is the model's own computer: desks, small Linux VMs on
+// the user's hollow hosts, driven through bangboo's desks library, which is
+// compiled into alpaca. Nothing else needs installing on this machine: alpaca
+// keeps its own list of hosts, starts a desk the first time the model
+// reaches for one, closes it when the chat ends, and saves the screenshots
+// the desk sends back.
 package computer
 
 import (
@@ -15,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -23,13 +20,9 @@ import (
 	"time"
 
 	"github.com/justin06lee/alpaca/internal/agent"
-	"github.com/justin06lee/alpaca/internal/atomicfile"
 	"github.com/justin06lee/alpaca/internal/config"
-	"github.com/justin06lee/alpaca/internal/mcp"
+	"github.com/justin06lee/bangboo/desks"
 )
-
-// fileName is where `alpaca computer set` keeps bangboo's place.
-const fileName = "computer.json"
 
 // keepScreens is how many screenshots stay on disk.
 const keepScreens = 60
@@ -38,109 +31,60 @@ const keepScreens = 60
 // command may run for ten minutes.
 const callLimit = 11 * time.Minute
 
-// Setup is how to start bangboo: the same shape harnesses keep MCP servers in.
-type Setup struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args,omitempty"`
-}
+// HollowPort is the port a hollow host listens on unless told otherwise.
+const HollowPort = 7070
 
-// ErrNotSetUp means no bangboo was found.
-var ErrNotSetUp = errors.New("no computer: bangboo is not installed")
+// ErrNoHosts means alpaca knows no hollow host to start a desk on.
+var ErrNoHosts = errors.New("no computer yet: alpaca knows no hollow host — add one with alpaca computer add <connect code>")
 
-// Find works out where bangboo is: the place `alpaca computer set` saved,
-// then BANGBOO on the PATH, then where phaethon and bangboo's own make
-// install it. where says which.
-func Find() (s Setup, where string, err error) {
-	if saved, err := Saved(); err == nil {
-		if _, statErr := os.Stat(saved.Command); statErr != nil {
-			return saved, "saved", fmt.Errorf("the saved bangboo, %s, is gone: reinstall it, or alpaca computer forget", saved.Command)
-		}
-		return saved, "saved", nil
-	}
-	if path, err := exec.LookPath("bangboo"); err == nil {
-		return Setup{Command: path, Args: []string{"mcp"}}, "PATH", nil
-	}
-	var places []string
-	if home, err := os.UserHomeDir(); err == nil {
-		places = append(places, filepath.Join(home, ".local", "bin", "bangboo"))
-	}
-	places = append(places, "/usr/local/bin/bangboo", "/opt/homebrew/bin/bangboo")
-	for _, p := range places {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return Setup{Command: p, Args: []string{"mcp"}}, p, nil
-		}
-	}
-	return Setup{}, "", ErrNotSetUp
-}
-
-// Saved is the setup `alpaca computer set` stored.
-func Saved() (Setup, error) {
+// Dir is where the computer's state lives: the hosts and their tokens.
+func Dir() (string, error) {
 	dir, err := config.Dir()
 	if err != nil {
-		return Setup{}, err
+		return "", err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, fileName))
-	if err != nil {
-		return Setup{}, err
-	}
-	var s Setup
-	if err := json.Unmarshal(data, &s); err != nil {
-		return Setup{}, fmt.Errorf("%s: %v", fileName, err)
-	}
-	if s.Command == "" {
-		return Setup{}, fmt.Errorf("%s names no command", fileName)
-	}
-	if len(s.Args) == 0 {
-		s.Args = []string{"mcp"}
-	}
-	return s, nil
+	return filepath.Join(dir, "computer"), nil
 }
 
-// Save stores where bangboo is.
-func Save(s Setup) error {
-	dir, err := config.Dir()
+// OpenHosts opens alpaca's list of hollow hosts.
+func OpenHosts() (*desks.Hosts, error) {
+	dir, err := Dir()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	data, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(filepath.Join(dir, fileName), append(data, '\n'), 0o600)
+	return desks.OpenHosts(dir)
 }
 
-// Forget removes the stored place; Find goes back to looking for bangboo.
-func Forget() error {
-	dir, err := config.Dir()
-	if err != nil {
-		return err
-	}
-	err = os.Remove(filepath.Join(dir, fileName))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+// session is the part of a desks session a computer uses.
+type session interface {
+	Call(ctx context.Context, name string, args json.RawMessage) desks.Result
+	Current() string
 }
 
-// Computer is one chat's computer. It is safe for one caller at a time,
-// which is how the chat runs its tools.
+// Computer is one chat's computer.
 type Computer struct {
-	setup Setup
 	name  string // the desk this chat starts when the model names none
 	shots string // where screenshots go
 
 	mu      sync.Mutex
-	client  *mcp.Client
-	current string // the desk the model is on, to find it again after a restart
-	local   bool
+	hosts   *desks.Hosts
+	sess    session
+	started string    // the VM desk this chat started, closed when it ends
+	looked  time.Time // when the hosts file was last read again
 }
 
-// New makes a computer that starts bangboo when it is first used. deskName
-// is the desk the chat gets when the model does not name one, so every
-// desk_new in a chat lands on the same desk.
-func New(s Setup, deskName string) *Computer {
-	dir, _ := config.Dir()
-	return &Computer{setup: s, name: deskName, shots: filepath.Join(dir, "screens")}
+// New makes a chat's computer. deskName is the desk the chat gets when the
+// model does not name one, so every desk_new in a chat lands on the same desk.
+func New(deskName string) (*Computer, error) {
+	hosts, err := OpenHosts()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	return &Computer{name: deskName, shots: filepath.Join(dir, "screens"), hosts: hosts, sess: desks.NewSession(hosts)}, nil
 }
 
 // DeskName is the desk a chat in dir gets: alpaca- and the folder's name,
@@ -166,24 +110,54 @@ func DeskName(dir string) string {
 	return "alpaca-" + name
 }
 
-// Where is the bangboo this computer runs.
-func (c *Computer) Where() string { return c.setup.Command }
+// Ready reports whether there is a host to start a desk on. A host added
+// from another terminal since the chat began is picked up here.
+func (c *Computer) Ready() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.hosts.List()) > 0 {
+		return true
+	}
+	// Asked on every frame the chat draws: the file is read again at most
+	// every couple of seconds.
+	if time.Since(c.looked) < 2*time.Second {
+		return false
+	}
+	c.looked = time.Now()
+	if hosts, err := desks.OpenHosts(c.hosts.Dir()); err == nil && len(hosts.List()) > 0 {
+		c.hosts, c.sess = hosts, desks.NewSession(hosts)
+		return true
+	}
+	return false
+}
+
+// AddHost adds a hollow host from its connect code and reports its name.
+func (c *Computer) AddHost(code string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, err := c.hosts.Add(strings.TrimSpace(code), "")
+	if err != nil {
+		return "", err
+	}
+	return h.Name, nil
+}
 
 // OnOwnDesktop reports that the model is on the user's own desktop.
 func (c *Computer) OnOwnDesktop() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.local
+	return isOwnDesktop(c.sess.Current())
 }
+
+func isOwnDesktop(handle string) bool { return strings.HasPrefix(handle, "local/") }
 
 // Call runs one of bangboo's tools.
 func (c *Computer) Call(ctx context.Context, tool string, args map[string]any) (agent.DeskAnswer, error) {
+	if !c.Ready() {
+		return agent.DeskAnswer{}, ErrNoHosts
+	}
 	ctx, cancel := context.WithTimeout(ctx, callLimit)
 	defer cancel()
-	cl, err := c.connect(ctx)
-	if err != nil {
-		return agent.DeskAnswer{}, err
-	}
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -192,41 +166,48 @@ func (c *Computer) Call(ctx context.Context, tool string, args map[string]any) (
 			args["name"] = c.name
 		}
 	}
-	res, err := cl.Call(ctx, tool, args)
+	raw, err := json.Marshal(args)
 	if err != nil {
 		return agent.DeskAnswer{}, err
 	}
-	ans := agent.DeskAnswer{Text: res.Text(), Failed: res.IsError}
+	c.mu.Lock()
+	sess := c.sess
+	c.mu.Unlock()
+	res := sess.Call(ctx, tool, raw)
+	if err := ctx.Err(); err != nil {
+		return agent.DeskAnswer{}, err
+	}
+	ans := agent.DeskAnswer{Failed: res.IsError}
+	var text []string
 	for _, part := range res.Content {
-		if part.Type != "image" || part.Data == "" {
-			continue
-		}
-		if path, err := c.saveScreen(part); err == nil {
-			ans.Screens = append(ans.Screens, path)
+		switch {
+		case part.Type == "text" && part.Text != "":
+			text = append(text, part.Text)
+		case part.Type == "image" && part.Data != "":
+			if path, err := c.saveScreen(part); err == nil {
+				ans.Screens = append(ans.Screens, path)
+			}
 		}
 	}
+	ans.Text = strings.Join(text, "\n")
 	if !res.IsError {
-		c.track(tool, args)
+		c.track(tool, sess.Current())
 	}
 	return ans, nil
 }
 
-// track follows which desk the model is on.
-func (c *Computer) track(tool string, args map[string]any) {
+// track remembers the VM desk this chat started, to close it at the end.
+func (c *Computer) track(tool, current string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch tool {
 	case "desk_new":
-		c.local = isLocal(args)
-		if c.local {
-			c.current = "local/desktop"
-		} else if name, _ := args["name"].(string); name != "" {
-			c.current = name
+		if current != "" && !isOwnDesktop(current) {
+			c.started = current
 		}
 	case "desk_close":
-		closed, _ := args["desk"].(string)
-		if closed == "" || closed == c.current {
-			c.current, c.local = "", false
+		if current == "" || current != c.started {
+			c.started = ""
 		}
 	}
 }
@@ -236,60 +217,14 @@ func isLocal(args map[string]any) bool {
 	return strings.EqualFold(strings.TrimSpace(host), "local")
 }
 
-// connect starts bangboo, or starts it again if it stopped, and puts the
-// model back on its desk.
-func (c *Computer) connect(ctx context.Context) (*mcp.Client, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client != nil && c.client.Alive() {
-		return c.client, nil
-	}
-	if c.client != nil {
-		c.client.Close()
-		c.client = nil
-	}
-	if c.setup.Command == "" {
-		return nil, ErrNotSetUp
-	}
-	cl, err := mcp.Start(ctx, c.setup.Command, c.setup.Args, nil)
-	if err != nil {
-		return nil, err
-	}
-	tools, err := cl.Tools(ctx)
-	if err != nil {
-		cl.Close()
-		return nil, err
-	}
-	have := map[string]bool{}
-	for _, t := range tools {
-		have[t.Name] = true
-	}
-	var missing []string
-	for _, b := range agent.DeskBangbooTools() {
-		if !have[b] {
-			missing = append(missing, b)
-		}
-	}
-	if len(missing) > 0 {
-		cl.Close()
-		sort.Strings(missing)
-		return nil, fmt.Errorf("%s is too old: it has no %s tool; update it (phaethon sync)", c.setup.Command, strings.Join(missing, ", "))
-	}
-	c.client = cl
-	if c.current != "" {
-		_, _ = cl.Call(ctx, "desk_use", map[string]any{"desk": c.current})
-	}
-	return cl, nil
-}
-
-// Finish closes the desk the model is on, if it is a VM: the desk lasts as
-// long as the chat, since a model that says it closed its desk may not have.
-// It reports the desk it closed, or "".
+// Finish closes the desk this chat started: the desk lasts as long as the
+// chat, since a model that says it closed its desk may not have. It reports
+// the desk it closed, or "".
 func (c *Computer) Finish(ctx context.Context) (string, error) {
 	c.mu.Lock()
-	desk, local, running := c.current, c.local, c.client != nil
+	desk := c.started
 	c.mu.Unlock()
-	if desk == "" || local || !running {
+	if desk == "" {
 		return "", nil
 	}
 	res, err := c.Call(ctx, "desk_close", map[string]any{"desk": desk})
@@ -299,41 +234,29 @@ func (c *Computer) Finish(ctx context.Context) (string, error) {
 	if res.Failed {
 		return "", errors.New(strings.TrimSpace(res.Text))
 	}
+	c.mu.Lock()
+	c.started = ""
+	c.mu.Unlock()
 	return desk, nil
 }
 
-// Close stops bangboo. Desks keep running on their hosts: Finish closes the
-// chat's own first.
-func (c *Computer) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.client != nil {
-		c.client.Close()
-		c.client = nil
-	}
-}
-
-// Status asks bangboo about the hosts and desks it knows, for
+// Status asks every host how it is and what desks it runs, for
 // `alpaca computer`.
-func (c *Computer) Status(ctx context.Context) (hosts, desks string, err error) {
-	cl, err := c.connect(ctx)
+func (c *Computer) Status(ctx context.Context) (hosts, desksText string, err error) {
+	h, err := c.Call(ctx, "hosts", nil)
 	if err != nil {
 		return "", "", err
 	}
-	h, err := cl.Call(ctx, "hosts", nil)
+	d, err := c.Call(ctx, "desk_list", nil)
 	if err != nil {
-		return "", "", err
+		return h.Text, "", err
 	}
-	d, err := cl.Call(ctx, "desk_list", nil)
-	if err != nil {
-		return h.Text(), "", err
-	}
-	return h.Text(), d.Text(), nil
+	return h.Text, d.Text, nil
 }
 
 // saveScreen writes a screenshot to the screens folder, keeping only the
 // newest few.
-func (c *Computer) saveScreen(part mcp.Content) (string, error) {
+func (c *Computer) saveScreen(part desks.Content) (string, error) {
 	data, err := base64.StdEncoding.DecodeString(part.Data)
 	if err != nil {
 		return "", err

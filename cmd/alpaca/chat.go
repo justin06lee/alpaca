@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -234,25 +233,18 @@ func workHere(ui *tui.Model, noTools bool, mode agent.Mode) error {
 	return ui.WithWorkspace(dir)
 }
 
-// giveComputer finds bangboo and gives the chat a computer of its own,
-// started only when the model first reaches for its desk. The desk is named
-// after the folder, and closed when the chat ends.
-// What it returns closes the desk the chat left running and stops bangboo.
+// giveComputer gives the chat a computer of its own: a desk on one of the
+// hollow hosts alpaca knows, started only when the model first reaches for
+// it. The desk is named after the folder. What it returns closes the desk
+// the chat left running.
 func giveComputer(ui *tui.Model) func() {
-	setup, _, err := computer.Find()
+	dir, _ := os.Getwd()
+	c, err := computer.New(computer.DeskName(dir))
 	if err != nil {
-		why := "no computer: install bangboo (phaethon install) and give it a hollow host — alpaca computer says more"
-		if !errors.Is(err, computer.ErrNotSetUp) {
-			why = err.Error()
-		}
-		ui.WithComputer(nil, why)
 		return func() {}
 	}
-	dir, _ := os.Getwd()
-	c := computer.New(setup, computer.DeskName(dir))
-	ui.WithComputer(c, "")
+	ui.WithComputer(c)
 	return func() {
-		defer c.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		closed, err := c.Finish(ctx)

@@ -77,10 +77,8 @@ type Model struct {
 	noSearchChoice bool
 	computerChoice bool
 
-	// desk is the model's own computer (agent_desk.go), nil when no
-	// bangboo was found; deskWhy then says how to get one.
-	desk    Desk
-	deskWhy string
+	// desk is the model's own computer (agent_desk.go).
+	desk Desk
 
 	// The agent (see agent.go): the folder the model works in and the system
 	// prompt that says so; models that said they cannot call tools; the calls
