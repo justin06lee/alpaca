@@ -245,6 +245,7 @@ func giveComputer(ui *tui.Model) func() {
 	}
 	ui.WithComputer(c)
 	return func() {
+		defer c.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		closed, err := c.Finish(ctx)

@@ -3,6 +3,7 @@ package computer
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -103,7 +104,7 @@ func TestConnectFetchesTheCodeOverSSH(t *testing.T) {
 	old := run
 	defer func() { run = old }()
 	var dests []string
-	run = func(_ context.Context, name string, args ...string) (string, string, error) {
+	run = func(_ context.Context, _ io.Reader, name string, args ...string) (string, string, error) {
 		if name != "ssh" {
 			t.Errorf("ran %s", name)
 		}
@@ -127,7 +128,7 @@ func TestConnectFetchesTheCodeOverSSH(t *testing.T) {
 		t.Errorf("tried %v", dests)
 	}
 
-	run = func(context.Context, string, ...string) (string, string, error) {
+	run = func(context.Context, io.Reader, string, ...string) (string, string, error) {
 		return "", "hollow is not installed here\n", errors.New("exit status 3")
 	}
 	_, err := c.Connect(context.Background(), d)

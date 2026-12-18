@@ -83,6 +83,9 @@ type Model struct {
 	desk       Desk
 	devices    []computer.Device
 	devicesGen int
+	// setupArmed is the machine whose row was picked once: picking it
+	// again sets it up.
+	setupArmed string
 
 	// The agent (see agent.go): the folder the model works in and the system
 	// prompt that says so; models that said they cannot call tools; the calls

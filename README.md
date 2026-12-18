@@ -227,7 +227,8 @@ Nothing leaves the machine unless you ask for it:
 - **Web search**, when a server is started with `--search`, queries the
   SearXNG instance you host. Result pages are never fetched.
 - **The model's computer**, when you switch it on, talks to your own hollow
-  host and nothing else. The desk browses the web on the model's behalf, and
+  host and nothing else; setting a host up downloads hollow from its GitHub
+  release, and the host downloads Alpine Linux and its packages for the image. The desk browses the web on the model's behalf, and
   what it reads comes back into the conversation like any tool's output.
 - **On your own network**, `alpaca serve` announces itself over mDNS and asks
   your router to forward its port (`--no-mdns`, `--no-portmap` turn those off).
@@ -476,18 +477,29 @@ screen, Chromium, a terminal, python3 and git. It is not your machine and not
 the project folder, so it can browse, install things and run programs without
 touching either.
 
-Desks run on a [hollow](https://github.com/justin06lee/hollow) host: any Linux
-machine with KVM, or a Mac, that runs hollow. Everything on this side is built
-into alpaca ([bangboo](https://github.com/justin06lee/bangboo), the part that
-talks to hosts, is compiled in), so there is nothing else to install here.
+Desks run on a [hollow](https://github.com/justin06lee/hollow) host: this
+machine, if it is an Apple silicon Mac or x86_64 Linux with KVM, or any Linux
+machine with KVM on your network. There is nothing for you to install: alpaca
+fetches hollow itself, a pinned release checked against a SHA-256 the way
+llama.cpp is, and [bangboo](https://github.com/justin06lee/bangboo), the part
+that talks to hosts, is compiled in.
 
 Open the **computer** control at the composer's foot, or type `/computer`, and
-alpaca lists where desks can run: the hosts it already has, and every Linux
-machine and Mac on your Tailscale network, marked with whether hollow runs
-there. Pick one with the arrows and `enter`, or click it:
+alpaca lists where desks can run: the hosts it already has, this machine, and
+every Linux machine and Mac on your Tailscale network, marked with whether
+hollow runs there. Pick one with the arrows and `enter`, or click it:
 
 - a machine that **runs hollow** is added on the spot: alpaca fetches its
   connect code over ssh (as you, then as root), the way you would by hand;
+- a machine with **no hollow yet** is set up when you pick it a second time,
+  with progress in the bar on the composer's top edge:
+  - **this machine**: alpaca downloads hollow and builds a desk image, about
+    2.4 GB and a few minutes to twenty depending on your link. After that its
+    host runs only while a chat is open, on loopback, and stops with the chat;
+  - **a Linux machine** on the tailnet: alpaca sends hollow over ssh and
+    installs it there as a service (as root, or with a sudo that asks no
+    password), then has it build its image. Another Mac has to start hollow
+    itself;
 - a host alpaca already has becomes where the model's desks start;
 - **off** switches the computer off.
 
@@ -496,12 +508,17 @@ from the command line:
 
 ```sh
 alpaca computer scan        # the machines on your tailnet, and which run hollow
-alpaca computer add tenet   # add one by name: its code is fetched over ssh
+alpaca computer add here    # run desks on this machine
+alpaca computer add tenet   # add a machine by name, setting hollow up if it has none
 alpaca computer add CODE    # or from a connect code (`hollow connect` prints one)
 alpaca computer use tenet   # start the model's desks there
 alpaca computer             # the hosts alpaca has, and the desks running
 alpaca computer rm tenet    # forget one
 ```
+
+A desk on a Mac is a 1 GB arm64 Linux VM, and that memory is not handed back
+while it runs: with a large model loaded on a 16 GB Mac the host may say there
+is not enough memory for a desk. A desk on a Linux host is x86_64.
 
 Where ssh cannot reach a machine, `/computer add CODE` adds it from a code you
 paste. While the computer is on, each request carries eleven more tools, cut
@@ -800,7 +817,8 @@ server.json      this machine's identity and API key   (serve)
 certs/           self-signed certificate and key       (serve)
 profiles.json    linked servers, and this machine      (clients)
 sessions/        saved chats                           (clients)
-computer/        the hollow hosts desks run on, and their tokens
+computer/        the hollow hosts desks run on and their tokens, the pinned
+                 hollow itself, and this machine's desk image  (about 2.4 GB)
 screens/         the model's desk screenshots, newest 60
 ```
 

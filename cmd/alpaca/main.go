@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/justin06lee/alpaca/internal/computer"
 	"io"
 	"os"
 	"runtime/debug"
@@ -30,6 +31,7 @@ func isTerminal(f *os.File) bool {
 }
 
 func main() {
+	computer.UserAgent = "alpaca/" + buildVersion()
 	rest := os.Args[1:]
 
 	var command string

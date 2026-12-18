@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -20,7 +22,10 @@ alpaca computer — the model's own computer
 
   alpaca computer              the hosts alpaca knows, and the desks running
   alpaca computer scan         the machines on your tailnet, and which run hollow
-  alpaca computer add NAME     add one of them: its connect code is fetched over ssh
+  alpaca computer add NAME     add one of them: its connect code is fetched over ssh,
+                               and hollow is installed there first if it has none
+  alpaca computer add here     run desks on this machine: alpaca fetches hollow and
+                               runs it while a chat is open
   alpaca computer add CODE     add a host from a connect code you have
   alpaca computer use NAME     start the model's desks on this host
   alpaca computer rm NAME      forget a host
@@ -149,23 +154,60 @@ func computerAdd(what, name string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		var device *computer.Device
+		here := strings.EqualFold(what, "here")
 		for _, d := range c.Devices(ctx) {
-			if strings.EqualFold(d.Name, what) {
+			if strings.EqualFold(d.Name, what) || (here && d.Self) {
 				device = &d
 				break
 			}
+		}
+		if device == nil && here {
+			// Not on a tailnet: this machine is still this machine.
+			device = &computer.Device{Name: "this machine", Self: true, Online: true}
 		}
 		switch {
 		case device == nil:
 			return fmt.Errorf("%q is not a connect code, and no machine on your tailnet is called that: alpaca computer scan lists them", what)
 		case device.Host != "":
 			return fmt.Errorf("%s is already added, as %s", device.Name, device.Host)
-		case !device.Running():
-			return fmt.Errorf("%s does not run hollow yet", device.Name)
-		}
-		fmt.Printf("  asking %s for its connect code over ssh\n", device.Name)
-		if added, err = c.Connect(ctx, *device); err != nil {
-			return err
+		case device.Running():
+			fmt.Printf("  asking %s for its connect code over ssh\n", device.Name)
+			if added, err = c.Connect(ctx, *device); err != nil {
+				return err
+			}
+		default:
+			// No hollow there yet: set it up, once the user has heard
+			// what that means.
+			note, ok := computer.SetUpNote(*device)
+			if !ok {
+				return errors.New(note)
+			}
+			fmt.Printf("  %s.\n", note)
+			if isTerminal(os.Stdin) && isTerminal(os.Stderr) {
+				fmt.Fprint(os.Stderr, "  go ahead? [y/N] ")
+				var answer string
+				fmt.Scanln(&answer)
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), "y") {
+					return nil
+				}
+			}
+			defer c.Close()
+			sctx, stop := context.WithTimeout(context.Background(), time.Hour)
+			defer stop()
+			last := ""
+			added, err = c.SetUp(sctx, *device, func(s computer.Step) {
+				line := s.Text
+				if s.Frac >= 0 {
+					line = fmt.Sprintf("%s (%d%%)", s.Text, int(s.Frac*100))
+				}
+				if line != last {
+					last = line
+					fmt.Println("  " + line)
+				}
+			})
+			if err != nil {
+				return err
+			}
 		}
 	}
 	fmt.Printf("  added %s\n", added)
