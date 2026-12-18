@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -71,6 +73,14 @@ type Computer struct {
 	sess    session
 	started string    // the VM desk this chat started, closed when it ends
 	looked  time.Time // when the hosts file was last read again
+
+	// The host on this machine, when this process started it (hollow.go).
+	// localMu guards these and is held while the host starts, which takes
+	// seconds; mu never is, since every frame the chat draws takes it.
+	localMu   sync.Mutex
+	child     *exec.Cmd
+	childIn   io.WriteCloser
+	childDone chan struct{}
 }
 
 // New makes a chat's computer. deskName is the desk the chat gets when the
@@ -182,6 +192,12 @@ func (c *Computer) Call(ctx context.Context, tool string, args map[string]any) (
 				args["host"] = chosen
 			}
 		}
+		// This machine's host runs only while a chat needs it.
+		if host, _ := args["host"].(string); host != "" {
+			if err := c.ensureLocal(ctx, host); err != nil {
+				return agent.DeskAnswer{}, err
+			}
+		}
 	}
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -264,9 +280,29 @@ func (c *Computer) Status(ctx context.Context) (hosts, desksText string, err err
 	if err != nil {
 		return "", "", err
 	}
+	// This machine's host is down between chats, which is how it is meant
+	// to be, not a fault.
+	if l, ok := c.readLocal(); ok {
+		lines := strings.Split(h.Text, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, l.Name+" ") && strings.Contains(line, "unreachable") {
+				lines[i] = l.Name + " — this machine: its host runs while a chat is using it"
+			}
+		}
+		h.Text = strings.Join(lines, "\n")
+	}
 	d, err := c.Call(ctx, "desk_list", nil)
 	if err != nil {
 		return h.Text, "", err
+	}
+	if l, ok := c.readLocal(); ok {
+		var keep []string
+		for _, line := range strings.Split(d.Text, "\n") {
+			if !strings.HasPrefix(line, "! "+l.Name+":") {
+				keep = append(keep, line)
+			}
+		}
+		d.Text = strings.Join(keep, "\n")
 	}
 	return h.Text, d.Text, nil
 }

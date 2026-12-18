@@ -68,6 +68,12 @@ func (d *testDesk) Devices(context.Context) []computer.Device {
 	return out
 }
 
+func (d *testDesk) SetUp(_ context.Context, dev computer.Device, progress func(computer.Step)) (string, error) {
+	progress(computer.Step{Text: "building the desk image on " + dev.Name, Frac: 0.5})
+	d.hosts = append(d.hosts, dev.Name)
+	return dev.Name, nil
+}
+
 func (d *testDesk) Connect(_ context.Context, dev computer.Device) (string, error) {
 	if dev.Name == "locked" {
 		return "", errors.New("could not fetch locked's connect code over ssh (Permission denied)")
@@ -241,16 +247,42 @@ func TestTheComputerListShowsTheTailnetAndPickingAddsAHost(t *testing.T) {
 		}
 	}
 
-	// A machine with no hollow says so and changes nothing.
+	// A machine with no hollow is set up on the second pick: the first
+	// says what that means and leaves the list open.
 	i, _ := pickerRow(t, m, "midna")
 	m.pick.cursor = i
+	if cmd := m.choosePicked(); m.mode != pickerComputer || m.installing != "" || !strings.Contains(m.status, "installs hollow there as a service") {
+		t.Fatalf("first pick: mode %v, installing %q, status %q, cmd %v", m.mode, m.installing, m.status, cmd != nil)
+	}
+	if _, row := pickerRow(t, m, "midna"); row.desc != "enter again to set it up" {
+		t.Errorf("row %+v", row)
+	}
+	cmd = m.choosePicked()
+	if m.mode != pickerNone || m.installing != "the computer on midna" {
+		t.Fatalf("second pick: mode %v, installing %q", m.mode, m.installing)
+	}
+	// Progress comes first, on the install bar, then the host.
+	step := await[installProgressMsg](t, cmd)
+	_, cmd = m.Update(step)
+	if !strings.Contains(m.status, "building the desk image on midna") || m.installFrac != 0.5 {
+		t.Errorf("progress: status %q, frac %v", m.status, m.installFrac)
+	}
+	m.Update(await[hostConnectedMsg](t, cmd))
+	if m.installing != "" || !m.computerOn() || desk.chosen != "midna" {
+		t.Fatalf("after setup: installing %q, on %v, chosen %q", m.installing, m.computerOn(), desk.chosen)
+	}
+	m.setComputer(false)
+	// A machine that is offline cannot be set up.
+	m.Update(await[devicesMsg](t, m.openControlMenu(ctlComputer)))
+	i, _ = pickerRow(t, m, "laptop")
+	m.pick.cursor = i
 	m.choosePicked()
-	if m.computerOn() || !m.statusErr || !strings.Contains(m.status, "midna does not run hollow yet") {
-		t.Fatalf("midna: on %v, status %q", m.computerOn(), m.status)
+	if !m.statusErr || !strings.Contains(m.status, "offline") {
+		t.Fatalf("laptop: status %q", m.status)
 	}
 
 	// One whose code cannot be fetched says why.
-	m.openControlMenu(ctlComputer)
+	m.Update(await[devicesMsg](t, m.openControlMenu(ctlComputer)))
 	i, _ = pickerRow(t, m, "locked")
 	m.pick.cursor = i
 	m.Update(await[hostConnectedMsg](t, m.choosePicked()))
@@ -259,7 +291,7 @@ func TestTheComputerListShowsTheTailnetAndPickingAddsAHost(t *testing.T) {
 	}
 
 	// A click on tenet's row fetches its code, adds it and switches on.
-	m.openControlMenu(ctlComputer)
+	m.Update(await[devicesMsg](t, m.openControlMenu(ctlComputer)))
 	m.View()
 	i, _ = pickerRow(t, m, "tenet")
 	cmd = m.clickPicker(m.pickHit.left+2, m.pickHit.top+i)

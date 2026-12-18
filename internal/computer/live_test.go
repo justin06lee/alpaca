@@ -12,24 +12,33 @@ import (
 	"github.com/justin06lee/bangboo/desks"
 )
 
-// TestLiveDesk drives a real desk end to end through the desk tools. It
-// needs a folder holding a hosts.json with a hollow host that answers, named
-// by ALPACA_LIVE_HOSTS, and starts and closes one desk there.
+// TestLiveDesk drives a real desk end to end through the desk tools, and
+// starts and closes one desk. It needs one of:
+//   - ALPACA_LIVE_HOSTS: a folder holding a hosts.json with a hollow host
+//     that answers;
+//   - ALPACA_LIVE_HOME: an alpaca home that already has a host chosen, this
+//     machine's included, which is then started the way a chat starts it.
 func TestLiveDesk(t *testing.T) {
-	dir := os.Getenv("ALPACA_LIVE_HOSTS")
-	if dir == "" {
-		t.Skip("set ALPACA_LIVE_HOSTS to a folder with a hosts.json to run this")
+	dir, home := os.Getenv("ALPACA_LIVE_HOSTS"), os.Getenv("ALPACA_LIVE_HOME")
+	if dir == "" && home == "" {
+		t.Skip("set ALPACA_LIVE_HOSTS or ALPACA_LIVE_HOME to run this")
 	}
-	t.Setenv("ALPACA_HOME", t.TempDir())
+	if home == "" {
+		home = t.TempDir()
+	}
+	t.Setenv("ALPACA_HOME", home)
 	c, err := New("alpaca-live-test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hosts, err := desks.OpenHosts(dir)
-	if err != nil {
-		t.Fatal(err)
+	defer c.Close()
+	if dir != "" {
+		hosts, err := desks.OpenHosts(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.hosts, c.sess = hosts, desks.NewSession(hosts)
 	}
-	c.hosts, c.sess = hosts, desks.NewSession(hosts)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -61,6 +70,7 @@ func TestLiveDesk(t *testing.T) {
 	}
 	step(agent.ToolDeskPage, `{}`)
 	r = step(agent.ToolDeskShell, `{"command":"echo hi from $(whoami)"}`)
+	t.Log(step(agent.ToolDeskShell, `{"command":"uname -srm"}`).Output)
 	if !strings.Contains(r.Output, "hi from bot") {
 		t.Errorf("shell: %s", r.Output)
 	}

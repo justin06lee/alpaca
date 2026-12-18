@@ -35,6 +35,9 @@ type Desk interface {
 	Devices(ctx context.Context) []computer.Device
 	// Connect adds a device that runs hollow as a host, and names it.
 	Connect(ctx context.Context, d computer.Device) (string, error)
+	// SetUp makes a device with no hollow a host, which takes minutes,
+	// and names it.
+	SetUp(ctx context.Context, d computer.Device, progress func(computer.Step)) (string, error)
 }
 
 const (
@@ -147,11 +150,13 @@ type devicesMsg struct {
 	devices []computer.Device
 }
 
-// hostConnectedMsg is a device's hollow added as a host, or why not.
+// hostConnectedMsg is a device's hollow added as a host, or why not. setup
+// marks one that had to be set up first, under the install bar.
 type hostConnectedMsg struct {
 	device string
 	name   string
 	err    error
+	setup  bool
 }
 
 // openComputerPicker lists where desks can run. What is already known
@@ -162,6 +167,7 @@ func (m *Model) openComputerPicker() tea.Cmd {
 	}
 	m.pick = newPicker(pickerComputer, "The model's computer", m.computerItems(true))
 	m.mode = pickerComputer
+	m.setupArmed = ""
 	// Start on what is in force.
 	want := computerOffID
 	if m.computerOn() {
@@ -276,16 +282,62 @@ func (m *Model) chooseComputer(item pickerItem) tea.Cmd {
 				host, err := desk.Connect(ctx, d)
 				return hostConnectedMsg{device: d.Name, name: host, err: err}
 			})
-		case !d.Online:
-			return m.setStatus(d.Name+" is offline", true)
 		}
-		return m.setStatus(d.Name+" does not run hollow yet: start hollow there (hollow serve), then pick it again", true)
+		note, ok := computer.SetUpNote(d)
+		if !ok {
+			return m.setStatus(note, true)
+		}
+		// Setting a machine up is minutes of work and gigabytes of disk,
+		// and on another machine a service installed as root: the first
+		// pick says so and the second does it.
+		if m.setupArmed != d.Name {
+			m.setupArmed = d.Name
+			m.mode = pickerComputer
+			for i := range m.pick.items {
+				if m.pick.items[i].id == item.id {
+					m.pick.items[i].desc = "enter again to set it up"
+				}
+			}
+			return m.setStatus(note, false)
+		}
+		m.setupArmed = ""
+		return m.startSetup(d)
 	}
 	return nil
 }
 
+// startSetup makes a machine a host, showing how far it has got in the
+// install bar while the chat stays usable.
+func (m *Model) startSetup(d computer.Device) tea.Cmd {
+	if m.installing != "" {
+		return m.setStatus("already installing "+m.installing+" — one at a time", true)
+	}
+	m.installing = "the computer on " + d.Name
+	ctx, cancel := context.WithCancel(context.Background())
+	m.installCancel = cancel
+	desk := m.desk
+	ch := make(chan tea.Msg, 8)
+	go func() {
+		defer close(ch)
+		defer cancel()
+		name, err := desk.SetUp(ctx, d, func(s computer.Step) {
+			// Dropped when the interface is busy; the next one supersedes it.
+			select {
+			case ch <- installProgressMsg{ch: ch, text: s.Text, frac: s.Frac}:
+			default:
+			}
+		})
+		ch <- hostConnectedMsg{device: d.Name, name: name, err: err, setup: true}
+	}()
+	m.installFrac, m.installStart = -1, time.Now()
+	return tea.Batch(m.setStatus("setting up "+d.Name+"…", false), waitInstall(ch), installTick())
+}
+
 // hostConnected finishes adding a device picked from the list.
 func (m *Model) hostConnected(msg hostConnectedMsg) tea.Cmd {
+	if msg.setup {
+		m.installing, m.installCancel = "", nil
+	}
 	if msg.err != nil {
 		return m.setStatus(msg.err.Error(), true)
 	}
