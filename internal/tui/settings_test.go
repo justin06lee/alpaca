@@ -101,12 +101,12 @@ func TestSettingsPanelEditsAValue(t *testing.T) {
 	f := &settings.File{}
 	f.Set("qwen3:8b", "ctx", "16384")
 	view := settings.NewView(f, "qwen3:8b", settings.Resolve(f, "qwen3:8b", nil, nil))
-	m.Update(settingsSavedMsg{model: "qwen3:8b", key: "ctx-size", view: view})
+	m.Update(settingsSavedMsg{model: "qwen3:8b", key: "ctx-size", gen: p.latest["ctx-size"], view: view})
 	if p.busy || p.bad || !strings.Contains(p.note, "ctx-size = 16384") || !strings.Contains(p.note, "reloads") {
 		t.Errorf("note = %q", p.note)
 	}
 
-	m.Update(settingsSavedMsg{model: "qwen3:8b", key: "ctx-size", err: errors.New("server says no")})
+	m.Update(settingsSavedMsg{model: "qwen3:8b", key: "ctx-size", gen: p.latest["ctx-size"], err: errors.New("server says no")})
 	if !p.bad || p.note != "server says no" {
 		t.Errorf("failure not shown: %q", p.note)
 	}
@@ -151,5 +151,97 @@ func TestSettingsPanelFindsAndRefusesLocalOnly(t *testing.T) {
 	selectKey(t, m, "temperature")
 	if _, cmd := m.handleKey(key("x")); cmd != nil || !strings.Contains(p.note, "nothing set for qwen3:8b") {
 		t.Errorf("cleared an all-models value from the model level: %q", p.note)
+	}
+}
+
+func TestNudgeSteps(t *testing.T) {
+	entry := func(key string) settings.Entry {
+		d, _ := settings.Lookup(key)
+		return settings.Entry{Key: d.Key, Default: d.Default}
+	}
+	for _, tc := range []struct {
+		key, from string
+		dir       int
+		want      string
+	}{
+		{"temperature", "", 1, "0.9"}, // from the default 0.8
+		{"temperature", "0.8", -1, "0.7"},
+		{"temperature", "0", -1, "0"}, // the range holds
+		{"top-p", "0.95", 1, "1"},
+		{"min-p", "0.05", 1, "0.1"},
+		{"ctx-size", "", 1, "16384"}, // from 8192, doubling
+		{"ctx-size", "16384", -1, "8192"},
+		{"ctx-size", "256", -1, "0"}, // down to the model's full window
+		{"top-k", "40", 1, "41"},
+		{"seed", "", 1, "0"},             // "random" is no number: start at the bottom
+		{"kv-offload", "", 1, "off"},     // default on flips
+		{"flash-attn", "", 1, "on"},      // auto → on
+		{"flash-attn", "off", 1, "auto"}, // and round again
+		{"numa", "", 1, "distribute"},
+	} {
+		got, ok := nudge(entry(tc.key), tc.from, tc.dir)
+		if !ok || got != tc.want {
+			t.Errorf("%s from %q by %d = %q, %v; want %q", tc.key, tc.from, tc.dir, got, ok, tc.want)
+		}
+	}
+	if _, ok := nudge(entry("tensor-split"), "", 1); ok {
+		t.Error("free text stepped")
+	}
+}
+
+// Arrows change the value at once and save once the keys rest: only the
+// last of a burst is sent, and an answer to an older save is not shown.
+func TestSettingsPanelNudgesAndSavesOnce(t *testing.T) {
+	m := settingsModel(t)
+	selectKey(t, m, "temperature")
+	var flushes []settingsFlushMsg
+	for _, k := range []string{"l", "l", "right"} {
+		_, cmd := m.handleKey(key(k))
+		if cmd == nil {
+			t.Fatal("no save scheduled")
+		}
+		flushes = append(flushes, settingsFlushMsg{key: "temperature", gen: m.settings.latest["temperature"]})
+	}
+	p := m.settings
+	if p.shown(p.view.Entries[p.rows[p.sel]]) != "0.9" {
+		t.Errorf("shown %q after three steps up from 0.6", p.nudged["temperature"])
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "saving…") {
+		t.Error("an unsaved value is not marked")
+	}
+	for _, f := range flushes[:2] {
+		if m.flushNudge(f) != nil {
+			t.Error("an older step was saved")
+		}
+	}
+	if m.flushNudge(flushes[2]) == nil {
+		t.Fatal("the last step was not saved")
+	}
+
+	old := settings.NewView(&settings.File{}, "qwen3:8b", settings.Resolve(&settings.File{}, "qwen3:8b", nil, nil))
+	m.Update(settingsSavedMsg{model: "qwen3:8b", key: "temperature", gen: flushes[0].gen, view: old})
+	if p.nudged["temperature"] != "0.9" {
+		t.Error("a stale answer replaced the newer value")
+	}
+
+	// c lists what has been changed, and back.
+	m.handleKey(key("c"))
+	if len(p.rows) != 2 { // ctx-size for the model, temperature for all
+		t.Errorf("changed only: %d rows", len(p.rows))
+	}
+	m.handleKey(key("c"))
+	if len(p.rows) < 50 {
+		t.Errorf("c did not show everything again: %d rows", len(p.rows))
+	}
+}
+
+func TestSettingsReachableFromTheControlsRow(t *testing.T) {
+	m := panelModel(t)
+	ctls := m.controls()
+	if ctls[len(ctls)-1].kind != ctlSettings {
+		t.Fatal("the controls row does not end on settings")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "settings") {
+		t.Error("settings not drawn in the row")
 	}
 }

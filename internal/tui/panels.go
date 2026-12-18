@@ -145,7 +145,7 @@ func helpContent() string {
 		{"/new · /sessions", "start a new chat · browse saved chats"},
 		{"/system <text>", "system prompt, remembered per server (empty clears)"},
 		{"/retry · /copy", "regenerate the last reply · copy it"},
-		{"/settings [all]", "llama.cpp's settings: this model's, or all models'"},
+		{"/settings · ctrl+o", "llama.cpp's settings: ←/→ adjust, enter types a value"},
 		{"/clear", "delete this chat's messages"},
 		{"/search <query>", "search the web and add the results here"},
 		{"/graph", "map the whole conversation tree, summarized"},

@@ -28,6 +28,7 @@ const (
 	ctlEffort
 	ctlPerm
 	ctlSearch
+	ctlSettings
 )
 
 // effortLevels are the choices, in cycling order. "" lets the model decide.
@@ -180,7 +181,12 @@ func (m *Model) controls() []control {
 	if m.work != nil {
 		out = append(out, control{kind: ctlPerm, label: "permissions", value: m.permMode.Label(), loud: m.permMode == agent.Yolo})
 	}
-	return append(out, search)
+	out = append(out, search)
+	if m.ctlNoSettings {
+		return out
+	}
+	// The last stop on the row: llama.cpp's settings, also ctrl+o.
+	return append(out, control{kind: ctlSettings, value: "settings"})
 }
 
 // ctlSpan is where a control, or one of the open control's choices, sits:
@@ -284,11 +290,24 @@ func (m *Model) controlsKeys() string {
 // controlsRow draws the controls, with "? for keys" at the far right when
 // there is room for it, and records where each control landed in the row.
 func (m *Model) controlsRow(width int) string {
-	segs := m.controlSegs(0, false)
-	if over := segsWidth(segs) - width; over > 0 {
-		// A long model name gives way before the other controls do.
-		name := lipgloss.Width(m.controls()[0].value)
-		segs = m.controlSegs(maxInt(6, name-over), false)
+	fit := func() []seg {
+		segs := m.controlSegs(0, false)
+		if over := segsWidth(segs) - width; over > 0 {
+			// A long model name gives way before the other controls do.
+			name := lipgloss.Width(m.controls()[0].value)
+			segs = m.controlSegs(maxInt(6, name-over), false)
+		}
+		return segs
+	}
+	m.ctlNoSettings = false
+	segs := fit()
+	if segsWidth(segs) > width {
+		// Then the settings control, which ctrl+o reaches anyway.
+		m.ctlNoSettings = true
+		segs = fit()
+		if last := len(m.controls()) - 1; m.ctlFocus > last {
+			m.ctlFocus = last
+		}
 	}
 	if segsWidth(segs) > width && m.menu != nil {
 		// Still too narrow for every control beside the open one's
@@ -314,9 +333,15 @@ func (m *Model) controlsRow(width int) string {
 		x += w
 	}
 	row := b.String()
-	const hint = "? for keys"
-	if m.ctlFocus < 0 && width-x-len(hint) >= 3 {
-		row += strings.Repeat(" ", width-x-len(hint)) + styleFaint.Render(hint)
+	hints := []string{"? for keys"}
+	if m.ctlNoSettings {
+		hints = []string{"^o settings  ? keys", "^o settings"}
+	}
+	for _, hint := range hints {
+		if m.ctlFocus < 0 && width-x-lipgloss.Width(hint) >= 3 {
+			row += strings.Repeat(" ", width-x-lipgloss.Width(hint)) + styleFaint.Render(hint)
+			break
+		}
 	}
 	row = truncate(row, width)
 	m.drawnRow = ansi.Strip(row)
@@ -397,6 +422,9 @@ func (m *Model) openControlMenu(kind controlKind) tea.Cmd {
 	case ctlModel:
 		m.leaveControls()
 		return m.openModelPicker()
+	case ctlSettings:
+		m.leaveControls()
+		return m.openSettings("")
 	case ctlEffort:
 		menu := &controlMenu{kind: kind, items: effortLevels, current: m.effort()}
 		for i, e := range effortLevels {

@@ -58,6 +58,9 @@ type Model struct {
 	// (-1 while typing), the open one's choices, the row as last drawn and
 	// where it sits on screen, and what the server said it can do.
 	ctlFocus       int
+	// ctlNoSettings is set while the row is too narrow for its settings
+	// control; ctrl+o is offered at its right end instead.
+	ctlNoSettings bool
 	menu           *controlMenu
 	drawnRow       string
 	drawnSpans     []ctlSpan
@@ -351,6 +354,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case settingsSavedMsg:
 		return m, m.handleSettingsSaved(msg)
+
+	case settingsFlushMsg:
+		return m, m.flushNudge(msg)
 
 	case graphSumMsg:
 		return m, m.handleGraphSum(msg)
