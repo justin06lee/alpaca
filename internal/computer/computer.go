@@ -295,6 +295,15 @@ func (c *Computer) Status(ctx context.Context) (hosts, desksText string, err err
 	if err != nil {
 		return h.Text, "", err
 	}
+	if l, ok := c.readLocal(); ok {
+		var keep []string
+		for _, line := range strings.Split(d.Text, "\n") {
+			if !strings.HasPrefix(line, "! "+l.Name+":") {
+				keep = append(keep, line)
+			}
+		}
+		d.Text = strings.Join(keep, "\n")
+	}
 	return h.Text, d.Text, nil
 }
 
