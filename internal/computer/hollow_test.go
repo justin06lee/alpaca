@@ -45,12 +45,18 @@ type fakeHost struct {
 func (f *fakeHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.URL.Path == "/v1/hello" {
+		json.NewEncoder(w).Encode(map[string]string{"hollow": "v0.4.0", "name": "box"})
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer t" {
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "bad token"})
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/status":
+		json.NewEncoder(w).Encode(map[string]any{"name": "box", "version": "v0.4.0"})
 	case "POST /v1/images/linux/pull":
 		f.pulls++
 		f.state = "pulling"
