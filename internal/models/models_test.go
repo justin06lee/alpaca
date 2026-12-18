@@ -529,3 +529,55 @@ func TestSidecarsAreNotModels(t *testing.T) {
 		}
 	}
 }
+
+func TestQuantAndSidecarNames(t *testing.T) {
+	for file, want := range map[string]string{
+		"GLM-5.3-Flash-BF16-IQ1_M/GLM-5.3-Flash-BF16-IQ1_M-00001-of-00003.gguf": "IQ1_M",
+		"GLM-5.3-Flash-BF16-Q4_K_M-00001-of-00009.gguf":                         "Q4_K_M",
+		"Qwen3-8B-Q4_K_M.gguf":  "Q4_K_M",
+		"model-UD-Q4_K_XL.gguf": "UD-Q4_K_XL",
+		"model.gguf":            "",
+	} {
+		if got := QuantOf(file); got != want {
+			t.Errorf("QuantOf(%q) = %q, want %q", file, got, want)
+		}
+	}
+	for name, want := range map[string]bool{
+		"dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf":         true,
+		"dspark/dspark-DeepSeek-V4.1-Flash-1214-BF16.gguf":  true,
+		"mtp-Qwen3.8-Flash-Next-Q4_0.gguf":                  true,
+		"GLM-5.3-Flash-BF16-imatrix.gguf":                   true,
+		"DFlash/model-Q8_0.gguf":                            true,
+		"Q8_0/DeepSeek-V4.1-Flash-Q8_0-00001-of-00009.gguf": false,
+		"Draftsman-7B-Q4_K_M.gguf":                          false,
+	} {
+		if IsSidecarFile(name) != want {
+			t.Errorf("IsSidecarFile(%q) = %v", name, !want)
+		}
+	}
+	if !IsSidecarRepo("nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-DFlash") || IsSidecarRepo("unsloth/Qwen3-8B-GGUF") {
+		t.Error("sidecar repositories misjudged")
+	}
+}
+
+func TestPlausibleSize(t *testing.T) {
+	const b = 1_000_000_000
+	for _, tc := range []struct {
+		quant        string
+		size, params int64
+		want         bool
+	}{
+		{"Q4_0", 2200 * 1_000_000, 177 * b, false}, // the qwen3.8-flash-next draft head
+		{"Q8_0", 8 * b, 748 * b, false},
+		{"BF16", 510 * 1_000_000, 320 * b, false},
+		{"Q2_K", 83 * b, 177 * b, true},
+		{"Q4_K_M", 5 * b, 8 * b, true},
+		{"UD-IQ1_S", 233 * b, 748 * b, true},
+		{"BF16", 16 * b, 8 * b, true},
+		{"Q4_K_M", 5 * b, 0, true}, // unknown size passes
+	} {
+		if got := PlausibleSize(tc.quant, tc.size, tc.params); got != tc.want {
+			t.Errorf("PlausibleSize(%s, %d, %d) = %v", tc.quant, tc.size, tc.params, got)
+		}
+	}
+}
