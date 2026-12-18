@@ -31,6 +31,9 @@ func (m *Model) send() tea.Cmd {
 		return nil
 	}
 	m.agentRounds = 0
+	// The settings tools go with this message only if the user allowed
+	// them for it; the next message starts without them again.
+	m.settingsGrant, m.settingsArmed = m.settingsArmed, false
 
 	// The composer only makes its journey once: on the message that turns an
 	// empty screen into a conversation. A branch of the first message is not

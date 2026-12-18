@@ -88,6 +88,8 @@ func (m *Model) handleChatKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+t":
 		return m, m.cycleEffort()
+	case "ctrl+x":
+		return m, m.toggleSettingsGrant()
 	case "shift+tab":
 		return m, m.cyclePermMode()
 	}

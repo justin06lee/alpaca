@@ -114,7 +114,7 @@ func helpContent() string {
 		{"shift+tab", "permissions: ask all · ask · auto edits · yolo"},
 		{"↓ off the text", "onto those controls: ←/→ or h/l, enter, esc"},
 		{"ctrl+n · ctrl+s", "new chat · browse saved chats"},
-		{"ctrl+r", "regenerate the last reply"},
+		{"ctrl+r · ctrl+x", "regenerate · let the next message change settings"},
 		{"ctrl+y · ctrl+g", "copy the last reply · its last code block"},
 		{"", ""},
 		{"big paste", "staged as a chip — ↑ focuses it, enter views it"},

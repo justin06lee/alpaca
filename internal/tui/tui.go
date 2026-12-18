@@ -92,6 +92,11 @@ type Model struct {
 	agentGen    int
 	agentRounds int
 	allowed     map[string]bool
+	// settingsArmed lets the next message's turn change llama.cpp
+	// settings (ctrl+x); send moves it into settingsGrant, which lasts
+	// for that message's turn only.
+	settingsArmed bool
+	settingsGrant bool
 	// permMode is how much the model may do before asking.
 	permMode agent.Mode
 	shown    map[uint64]shownTool

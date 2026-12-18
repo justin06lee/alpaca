@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 )
 
@@ -161,9 +160,7 @@ func (m *Model) startStream() tea.Cmd {
 		Effort:   m.effort(),
 		NoSearch: !m.searchAllowed(),
 	}
-	if m.toolsOn() {
-		req.Tools = agent.Tools()
-	}
+	req.Tools = m.requestTools()
 	c := m.client
 
 	go func() {
@@ -297,7 +294,7 @@ func (m *Model) finishStream() tea.Cmd {
 	text, stopped, err := m.endStream()
 	// Calls are only taken up from a reply that finished: one stopped or cut
 	// off may hold calls the model had not finished asking for.
-	if stopped || err != nil || m.work == nil {
+	if stopped || err != nil || (m.work == nil && !m.settingsGrant) {
 		calls = nil
 	}
 	calls = uniqueCalls(calls)

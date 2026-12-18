@@ -500,10 +500,14 @@ func (m *Model) statusBar() string {
 
 	left := truncate(strings.Join(parts, styleMuted.Render(" · ")), avail)
 	if m.ctlNoSettings && m.ctlFocus < 0 {
-		// The controls row had no room for settings: say where they are.
-		const hint = "ctrl+o settings"
-		if gap := avail - lipgloss.Width(left) - len(hint); gap >= 3 {
-			left += strings.Repeat(" ", gap) + styleFaint.Render(hint)
+		// The controls row had no room for settings: say where they are,
+		// and that the model may change them when the next message lets it.
+		hint, style := "ctrl+o settings", styleFaint
+		if m.settingsArmed {
+			hint, style = "model may change settings · ctrl+x", styleWarn
+		}
+		if gap := avail - lipgloss.Width(left) - lipgloss.Width(hint); gap >= 3 {
+			left += strings.Repeat(" ", gap) + style.Render(hint)
 		}
 	}
 	return pad + left

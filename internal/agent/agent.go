@@ -180,6 +180,13 @@ func Describe(call client.ToolCall) string {
 		return "edit " + arg("path")
 	case ToolRun:
 		return "run " + firstLine(arg("command"))
+	case ToolGetSettings:
+		return "read the settings"
+	case ToolSetSettings:
+		if set, unset, all, err := settingsChange(args); err == nil {
+			return describeChange(set, unset, all)
+		}
+		return "change the settings"
 	case "":
 		return "tool"
 	}
