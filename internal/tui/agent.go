@@ -89,7 +89,7 @@ func (m *Model) beginTools(calls []client.ToolCall) tea.Cmd {
 	m.agentGen++
 	m.pending = m.pending[:0]
 	for _, call := range calls {
-		m.pending = append(m.pending, m.work.Plan(call))
+		m.pending = append(m.pending, m.planCall(call))
 	}
 	return m.nextTool()
 }
@@ -131,6 +131,12 @@ func (m *Model) runTool(p agent.Plan) tea.Cmd {
 	m.toolStart = time.Now()
 	gen, work := m.agentGen, m.work
 	m.refreshViewport(true)
+	if agent.IsSettingsTool(p.Name()) {
+		access := m.settingsAccess()
+		return tea.Batch(func() tea.Msg {
+			return toolDoneMsg{gen: gen, result: agent.RunSettings(ctx, p, access)}
+		}, m.spinner.Tick)
+	}
 	return tea.Batch(func() tea.Msg {
 		return toolDoneMsg{gen: gen, result: work.Run(ctx, p)}
 	}, m.spinner.Tick)
@@ -368,6 +374,7 @@ func (m *Model) approvalBody(inner int) string {
 	kind := map[string]string{
 		agent.ToolWrite: "writes", agent.ToolEdit: "edits", agent.ToolRun: "commands",
 		agent.ToolRead: "reads", agent.ToolList: "listings", agent.ToolSearch: "searches",
+		agent.ToolSetSettings: "settings changes",
 	}[p.Name()]
 	keys := []string{
 		styleStatusKey.Render("y") + styleMuted.Render(" yes"),

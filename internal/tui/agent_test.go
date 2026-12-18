@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
 	"github.com/justin06lee/alpaca/internal/config"
@@ -258,5 +259,54 @@ func TestPermissionModes(t *testing.T) {
 		t.Fatal("switching to a mode that would not ask left the call waiting")
 	}
 	m.Update(await[toolDoneMsg](t, cmd))
+	drain(t, m)
+}
+
+// ctrl+x lets one message — and only that one — carry the settings tools.
+func TestSettingsToolsGoOnlyWithAnAllowedMessage(t *testing.T) {
+	m, _ := agentModel(t)
+	hasSettings := func() bool {
+		for _, tool := range m.requestTools() {
+			if agent.IsSettingsTool(tool.Function.Name) {
+				return true
+			}
+		}
+		return false
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	if !m.settingsArmed {
+		t.Fatal("ctrl+x did not allow the next message")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "model may change") {
+		t.Error("nothing on screen says the next message may change settings")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	if m.settingsArmed {
+		t.Fatal("a second ctrl+x did not take it back")
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m.input.SetValue("set temperature to 0.7")
+	m.send()
+	if m.settingsArmed || !m.settingsGrant || !hasSettings() {
+		t.Fatalf("the allowed message: armed %v, grant %v, tools %v", m.settingsArmed, m.settingsGrant, hasSettings())
+	}
+	call := client.ToolCall{ID: "c1"}
+	call.Function.Name = agent.ToolSetSettings
+	call.Function.Arguments = `{"set":{"temperature":"0.7"}}`
+	if p := m.planCall(call); p.Err != nil || !p.Ask {
+		t.Errorf("an allowed change planned as %+v", p)
+	}
+	drain(t, m)
+
+	m.input.SetValue("thanks")
+	m.send()
+	if m.settingsGrant || hasSettings() {
+		t.Error("the next message kept the allowance")
+	}
+	if p := m.planCall(call); p.Err == nil {
+		t.Error("a settings change was planned on a message that did not allow it")
+	}
 	drain(t, m)
 }

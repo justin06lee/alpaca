@@ -185,7 +185,11 @@ func (m *Model) controls() []control {
 	if m.ctlNoSettings {
 		return out
 	}
-	// The last stop on the row: llama.cpp's settings, also ctrl+o.
+	// The last stop on the row: llama.cpp's settings, also ctrl+o. It says
+	// so when the next message lets the model change them (ctrl+x).
+	if m.settingsArmed {
+		return append(out, control{kind: ctlSettings, label: "settings", value: "model may change", loud: true})
+	}
 	return append(out, control{kind: ctlSettings, value: "settings"})
 }
 

@@ -464,6 +464,21 @@ to one that would not ask, and the step goes ahead. `esc` stops a command that
 is running. Every chat starts in `ask`; `alpaca chat --permissions auto-edit`
 starts in another mode, and `alpaca chat --yolo` in yolo.
 
+#### Letting the model change llama.cpp settings
+
+The model can read and change the [settings](#settings) of the model it runs
+on — "use a 32k context", "make it less random", "turn flash attention on" —
+but only on a message you allow it for. Press `ctrl+x` before sending: the
+controls row's last item turns to **settings model may change**, and that one
+message (with the tool steps it sets off) carries two extra tools,
+`get_settings` and `set_settings`. The next message goes without them again,
+and a settings call on any message you did not allow is refused. A change
+still waits for your `y` like an edit does — in `ask`, `ask all` and
+`auto edits` — showing each key and its new value; only `yolo` lets it go
+straight through. It goes through the server like the settings panel does, so
+it can change this model's settings or every model's, but never
+`extra-args`, which only you can set.
+
 The tools run where the chat runs: when the model lives on another machine,
 the files it works on are still this machine's, and nothing but the
 conversation crosses the network. The model is told the folder, the system,
@@ -506,6 +521,7 @@ thinking off for any model with a thinking switch.
 | `ctrl+n` | New chat |
 | `ctrl+s` | Browse saved chats — a drawer beside the chat |
 | `ctrl+r` | Regenerate the last reply |
+| `ctrl+x` | Let the next message change llama.cpp settings ([more](#letting-the-model-change-llamacpp-settings)) |
 | `ctrl+y` | Copy the last reply |
 | `ctrl+g` | Copy the last code block — or click `⧉ copy` on any block |
 | `ctrl+v` | Paste from the OS clipboard — images included |
