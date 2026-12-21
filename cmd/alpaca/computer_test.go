@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -36,5 +37,19 @@ func TestHostLinesPicksOneHost(t *testing.T) {
 	}
 	if got := hostLines(status, "nobody"); got != "" {
 		t.Errorf("a host that is not listed: %q", got)
+	}
+}
+
+func TestComputerAddNeverSetsAMachineUpUnasked(t *testing.T) {
+	t.Setenv("ALPACA_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no tailscale: "here" is all there is
+	// A test has no terminal, which is the case that matters: a script, or
+	// an agent over ssh.
+	err := runComputer([]string{"add", "here"})
+	if err == nil || errors.Is(err, errUsage) {
+		t.Fatalf("add here with nobody to ask: %v", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "nothing was set up") && !strings.Contains(msg, "cannot run desks") {
+		t.Errorf("err = %v", err)
 	}
 }

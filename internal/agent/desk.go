@@ -174,16 +174,26 @@ func DeskTools() []client.Tool {
 	return out
 }
 
-// DeskPrompt is what the system prompt adds while the computer is on.
-const DeskPrompt = `
-You also have a computer of your own: a desk, a small Linux VM with a screen, Chromium and a terminal, on a machine the user runs. It is not the user's machine and not the project folder; the desk_ tools act on it, the other tools on the project.
+// DeskPrompt is what the system prompt adds while the computer is on. host
+// is the machine the desk runs on, as the user knows it, or "" when the
+// host is left to whichever has room.
+func DeskPrompt(host string) string {
+	where, names := "a machine the user runs", `"the computer", "your computer" or "the desk"`
+	if host != "" {
+		where = "the user's machine called " + host
+		names = `"the computer", "your computer", "the desk" or "` + host + `"`
+	}
+	return `
+You also have a computer of your own: a desk, a small Linux VM with a screen, Chromium and a terminal, running on ` + where + `. It is not the project folder; the desk_ tools act on it, the other tools on the project.
+- When the user says ` + names + `, they mean this desk. Use the desk_ tools for it; do not look for those words in the project's files.
 - desk_new first (about 20 seconds); after that every desk_ tool works on it.
+- To show the user the desk's screen, call desk_screen with action "screenshot": the picture is saved on their machine and you are given its path to tell them. desk_view gives them a link to watch the desk live.
 - For web pages use desk_open, desk_page, desk_click and desk_type: pages come back as text with numbered elements. Use desk_screen only for what is not a web page.
 - desk_shell runs commands on the desk; use it to install things, fetch files and run programs there.
 - To log in, never ask for a password: type {{name.username}} and {{name}} for a login the user stored, and ask them for its name if you do not know it.
-- When a step needs a person, give the user the link from desk_view.
 - The desk stays up for the whole chat and closes when the chat ends; there is no need to close it yourself.
 `
+}
 
 // PlanDesk works out a desk call. Calls that only look never ask short of
 // ask all; the rest ask under ask, and on the user's own desktop under
@@ -246,7 +256,7 @@ func RunDesk(ctx context.Context, p Plan, d Desk) Result {
 		out = out[:cut] + "\n[… cut here; ask for less, or read on with an offset]"
 	}
 	for _, path := range ans.Screens {
-		out += "\n[screenshot saved to " + path + ". You cannot see images: read web pages with desk_page, and check other results with desk_shell.]"
+		out += "\n[A screenshot of the desk was saved on the user's machine at " + path + " — tell them that path if they asked to see the screen. You cannot see images yourself: read web pages with desk_page, and check other results with desk_shell.]"
 	}
 	if ans.Failed {
 		out = "Error: " + out

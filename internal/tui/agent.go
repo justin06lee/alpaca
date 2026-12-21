@@ -52,7 +52,7 @@ func (m *Model) wire() []client.Message {
 		if prompt == "" {
 			prompt = "You are alpaca, an assistant on the user's machine."
 		}
-		prompt += "\n" + agent.DeskPrompt
+		prompt += "\n" + agent.DeskPrompt(m.desk.Chosen())
 	}
 	if prompt == "" {
 		return msgs

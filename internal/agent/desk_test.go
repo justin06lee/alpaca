@@ -141,7 +141,7 @@ func TestRunDeskPassesOnlyKnownArgsAndTranslates(t *testing.T) {
 	if strings.Contains(r.Output, "browser_click") || !strings.Contains(r.Output, "desk_click or desk_type") {
 		t.Errorf("tool names not translated: %s", r.Output)
 	}
-	if !strings.Contains(r.Output, "screenshot saved to /tmp/s.png") || r.Summary != "Example Domain" {
+	if !strings.Contains(r.Output, "saved on the user's machine at /tmp/s.png") || r.Summary != "Example Domain" {
 		t.Errorf("output %q summary %q", r.Output, r.Summary)
 	}
 }
@@ -198,5 +198,17 @@ func TestDescribeDeskCalls(t *testing.T) {
 		if got := Describe(call); got != want {
 			t.Errorf("Describe = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestDeskPromptNamesTheHost(t *testing.T) {
+	p := DeskPrompt("tenet")
+	for _, want := range []string{"the user's machine called tenet", `"the desk" or "tenet"`, `action "screenshot"`, "do not look for those words in the project"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if p := DeskPrompt(""); strings.Contains(p, `called `) || !strings.Contains(p, "a machine the user runs") {
+		t.Errorf("with no host chosen: %s", p)
 	}
 }
