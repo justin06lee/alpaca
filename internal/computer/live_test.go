@@ -77,7 +77,7 @@ func TestLiveDesk(t *testing.T) {
 	step(agent.ToolDeskWriteFile, `{"path":"note.txt","content":"one\ntwo\n"}`)
 	step(agent.ToolDeskReadFile, `{"path":"note.txt"}`)
 	r = step(agent.ToolDeskScreen, `{"action":"screenshot"}`)
-	if !strings.Contains(r.Output, "screenshot saved to") {
+	if !strings.Contains(r.Output, "A screenshot of the desk was saved") {
 		t.Errorf("no screenshot: %s", r.Output)
 	}
 	step(agent.ToolDeskView, `{}`)
