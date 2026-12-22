@@ -307,6 +307,9 @@ func (m *Model) clickTranscript(x, y int) tea.Cmd {
 	if isCodeHeader(line) {
 		return m.clickCodeHeader(line, idx, x)
 	}
+	if cmd, ok := m.clickOpens(idx, x); ok {
+		return cmd
+	}
 	return m.clickBubble(idx, x)
 }
 
