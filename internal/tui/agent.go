@@ -320,11 +320,25 @@ func (m *Model) renderToolTurn(i int, msg client.Message) string {
 	if shown.summary != "" {
 		head += "  " + truncate(summary, maxInt(10, width-lipgloss.Width(head)-2))
 	}
-	if shown.detail == "" {
+	var shot string
+	if agent.IsDeskTool(call.Function.Name) {
+		shot = m.shotPreview(screenshotPath(shown.detail, msg.Content), width)
+	}
+	if shown.detail == "" && shot == "" {
 		return head
 	}
-	output := call.Function.Name == agent.ToolRun || agent.IsDeskTool(call.Function.Name)
-	return head + "\n" + padLines(renderDetail(shown.detail, output, width-2, toolDetailMax), 2)
+	if shown.detail != "" {
+		output := call.Function.Name == agent.ToolRun || agent.IsDeskTool(call.Function.Name)
+		head += "\n" + padLines(renderDetail(shown.detail, output, width-2, toolDetailMax), 2)
+	} else if shot != "" {
+		// A reopened chat has the screenshot's file but not the line that
+		// names it, which a click on the picture needs.
+		head += "\n" + padLines(styleFaint.Render("  │ ")+styleMuted.Render("screenshot: "+screenshotPath("", msg.Content)), 2)
+	}
+	if shot != "" {
+		head += "\n" + padLines(shot, 6)
+	}
+	return head
 }
 
 // recalled is what a saved tool turn can still say about itself.

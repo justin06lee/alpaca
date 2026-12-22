@@ -157,7 +157,7 @@ func helpContent() string {
 		{"ctrl+v", "paste from the OS clipboard, images included"},
 		{"o", "in an image preview: open it full-res in the viewer"},
 		{"click a bubble", "read that message · e edits it · ←/→ its ✦ branches"},
-		{"drag to select", "highlight any text on screen; copies on release"},
+		{"drag · click", "select and copy · a click opens a link, path or screenshot"},
 		{"", ""},
 		{"y · a · n", "allow a change, command or desk action · always · no"},
 		{"wheel · pgup/pgdn", "scroll (ctrl+u/ctrl+d: half a page)"},

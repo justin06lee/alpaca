@@ -81,6 +81,7 @@ type Model struct {
 	// desk is the model's own computer (agent_desk.go); devices are the
 	// machines last found for its list, nil before the first look.
 	desk       Desk
+	shotCache  map[string]string // desk screenshots drawn in the transcript
 	devices    []computer.Device
 	devicesGen int
 	// setupArmed is the machine whose row was picked once: picking it

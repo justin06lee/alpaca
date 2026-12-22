@@ -7,6 +7,7 @@ import (
 	_ "image/gif"  // registered so pasted .gif paths decode
 	_ "image/jpeg" // registered so pasted .jpg paths decode
 	_ "image/png"  // registered so pasted .png paths decode
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -467,22 +468,39 @@ func (m *Model) imagePreview(a *attachment, maxCols, maxRows int) string {
 		return styleMuted.Render("too large to preview — o opens it in the system viewer")
 	}
 
-	f, err := os.Open(a.content)
+	out, err := renderImage(a.content, maxCols, maxRows)
 	if err != nil {
-		return styleError.Render("could not open " + a.name)
+		return styleError.Render("could not " + err.Error() + " " + a.name)
+	}
+	a.preview = out
+	a.previewCols, a.previewRows = maxCols, maxRows
+	return a.preview
+}
+
+// renderImage draws an image file in half blocks, at most maxCols wide and
+// maxRows tall. The error says what failed, as a verb: "open", "decode".
+func renderImage(path string, maxCols, maxRows int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", errors.New("open")
 	}
 	defer f.Close()
+	if cfg, _, err := image.DecodeConfig(f); err != nil || tooLargeToPreview(cfg.Width, cfg.Height) {
+		return "", errors.New("preview")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", errors.New("open")
+	}
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return styleError.Render("could not decode " + a.name)
+		return "", errors.New("decode")
 	}
 
 	bounds := img.Bounds()
 	iw, ih := bounds.Dx(), bounds.Dy()
 	if iw == 0 || ih == 0 {
-		return styleError.Render(a.name + " is empty")
+		return "", errors.New("read")
 	}
-
 	// A cell is one pixel wide and two tall, so the pixel grid is maxCols by
 	// 2·maxRows; scale to fit, and never past 1:1 — enlarging a small image
 	// buys blur, not detail.
@@ -508,9 +526,7 @@ func (m *Model) imagePreview(a *attachment, maxCols, maxRows int) string {
 		}
 	}
 
-	a.preview = b.String()
-	a.previewCols, a.previewRows = maxCols, maxRows
-	return a.preview
+	return b.String(), nil
 }
 
 // patchColor is the average colour of the source-image region behind one
