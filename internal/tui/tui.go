@@ -82,6 +82,7 @@ type Model struct {
 	// machines last found for its list, nil before the first look.
 	desk       Desk
 	shotCache  map[string]string // desk screenshots drawn in the transcript
+	hover      hoverLink         // the link under the pointer
 	devices    []computer.Device
 	devicesGen int
 	// setupArmed is the machine whose row was picked once: picking it
@@ -609,7 +610,7 @@ func (m *Model) View() string {
 	frame := m.viewFrame()
 	m.locateControls(frame)
 	m.lastFrame = frame
-	return m.applySelection(frame)
+	return m.applyHover(m.applySelection(frame))
 }
 
 func (m *Model) viewFrame() string {

@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/kitty"
 	"github.com/justin06lee/alpaca/internal/client"
 )
 
@@ -71,7 +72,16 @@ func (m *Model) shotPreview(path string, width int) string {
 // nothing on it but half blocks.
 func isPreviewRow(stripped string) bool {
 	t := strings.TrimSpace(stripped)
-	return t != "" && strings.Trim(t, "▀ ") == ""
+	if t == "" {
+		return false
+	}
+	for _, r := range t {
+		// Half blocks, or Kitty placeholders and the marks that number them.
+		if r != '▀' && r != ' ' && r != kitty.Placeholder && !unicode.Is(unicode.Mn, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // clickOpens opens what a click on a transcript row landed on: a web
@@ -91,20 +101,8 @@ func (m *Model) clickOpens(idx, x int) (tea.Cmd, bool) {
 		}
 		return nil, false
 	}
-	target := m.wrappedWordAt(idx, x)
-	switch {
-	case strings.HasPrefix(target, "http://"), strings.HasPrefix(target, "https://"):
+	if target, ok := m.clickWouldOpen(idx, x); ok {
 		return m.openTarget(target), true
-	case strings.HasPrefix(target, "/"), strings.HasPrefix(target, "~/"):
-		path := target
-		if strings.HasPrefix(path, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				path = filepath.Join(home, path[2:])
-			}
-		}
-		if _, err := os.Stat(path); err == nil {
-			return m.openTarget(path), true
-		}
 	}
 	return nil, false
 }
@@ -180,4 +178,86 @@ func wordAt(line string, x int) string {
 	}
 	word := strings.TrimLeft(b.String(), "\"'`(<[")
 	return strings.TrimRight(word, "\"'`)>],.;:!?")
+}
+
+// hoverLink is the link under the pointer, underlined so it reads as one:
+// the row of the frame and its columns.
+type hoverLink struct {
+	y, x0, x1 int
+	on        bool
+}
+
+// hoverAt finds the link, path or picture under the pointer. Terminals do
+// not tell a program that holds the mouse whether ⌘ is down, so a link
+// shows on any hover; a click opens it.
+func (m *Model) hoverAt(x, y int) hoverLink {
+	if m.mode != pickerNone || m.viewAttach >= 0 || m.viewMsg >= 0 {
+		return hoverLink{}
+	}
+	row := y - headerHeight
+	if row < 0 || row >= m.viewport.Height {
+		return hoverLink{}
+	}
+	idx := m.viewport.YOffset + row
+	if idx < 0 || idx >= len(m.paneLines) {
+		return hoverLink{}
+	}
+	line := ansi.Strip(m.paneLines[idx])
+	if isPreviewRow(line) {
+		return hoverLink{}
+	}
+	word := wordAt(line, x)
+	if word == "" {
+		return hoverLink{}
+	}
+	if _, ok := m.clickWouldOpen(idx, x); !ok {
+		return hoverLink{}
+	}
+	// The word's columns on the row, as wordAt found them.
+	x0, x1 := x, x
+	for x0 > 0 && wordAt(line, x0-1) == word {
+		x0--
+	}
+	for x1+1 < lipgloss.Width(line) && wordAt(line, x1+1) == word {
+		x1++
+	}
+	return hoverLink{y: y, x0: x0, x1: x1 + 1, on: true}
+}
+
+// clickWouldOpen is clickOpens without opening anything.
+func (m *Model) clickWouldOpen(idx, x int) (string, bool) {
+	target := m.wrappedWordAt(idx, x)
+	switch {
+	case strings.HasPrefix(target, "http://"), strings.HasPrefix(target, "https://"):
+		return target, true
+	case strings.HasPrefix(target, "/"), strings.HasPrefix(target, "~/"):
+		path := target
+		if strings.HasPrefix(path, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+		if _, err := os.Stat(path); err == nil {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+// applyHover underlines the link under the pointer in the finished frame.
+func (m *Model) applyHover(frame string) string {
+	h := m.hover
+	if !h.on {
+		return frame
+	}
+	rows := strings.Split(frame, "\n")
+	if h.y < 0 || h.y >= len(rows) {
+		return frame
+	}
+	row := rows[h.y]
+	left := ansi.Truncate(row, h.x0, "")
+	mid := ansi.Truncate(ansi.TruncateLeft(row, h.x0, ""), h.x1-h.x0, "")
+	right := ansi.TruncateLeft(row, h.x1, "")
+	rows[h.y] = left + "\x1b[4m" + mid + "\x1b[24m" + right
+	return strings.Join(rows, "\n")
 }

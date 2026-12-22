@@ -141,7 +141,7 @@ Linux VM on your hollow host: see alpaca computer --help.
 	// captured as a consequence, so the interface provides its own: drag to
 	// highlight, release to copy. Most terminals still offer theirs while a
 	// modifier is held.
-	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
+	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run(); err != nil {
 		return fmt.Errorf("chat interface: %w", err)
 	}
 	// A connection failure ends the session, and a chat that could not be saved
@@ -214,7 +214,7 @@ func runDemoChat(model string, noTools bool, mode agent.Mode) error {
 	if err := workHere(ui, noTools, mode); err != nil {
 		return err
 	}
-	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
+	if _, err := tea.NewProgram(ui, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run(); err != nil {
 		return fmt.Errorf("chat interface: %w", err)
 	}
 	return ui.Err()
