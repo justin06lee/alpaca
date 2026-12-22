@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/justin06lee/alpaca/internal/agent"
 	"github.com/justin06lee/alpaca/internal/client"
@@ -65,6 +66,15 @@ func writePNG(t *testing.T, path string) {
 }
 
 func TestADeskScreenshotShowsInTheChatAndAClickOpensIt(t *testing.T) {
+	for _, sharp := range []bool{false, true} {
+		old := kittyImages
+		kittyImages = sharp
+		t.Run(map[bool]string{false: "blocks", true: "kitty"}[sharp], testDeskScreenshot)
+		kittyImages = old
+	}
+}
+
+func testDeskScreenshot(t *testing.T) {
 	m, _ := agentModel(t)
 	shot := filepath.Join(t.TempDir(), "desk.png")
 	writePNG(t, shot)
@@ -88,7 +98,7 @@ func TestADeskScreenshotShowsInTheChatAndAClickOpensIt(t *testing.T) {
 	m.viewport.GotoTop()
 
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "● desk: screenshot") || !strings.Contains(view, "▀▀▀▀▀▀▀▀") {
+	if !strings.Contains(view, "● desk: screenshot") || !strings.ContainsAny(view, "▀\U0010EEEE") {
 		t.Fatalf("no picture under the step:\n%s", view)
 	}
 
@@ -132,6 +142,21 @@ func TestADeskScreenshotShowsInTheChatAndAClickOpensIt(t *testing.T) {
 	m.refreshViewport(true)
 	idx, _ = find(func(s string) bool { return strings.Contains(s, "Here it is:") })
 	line = ansi.Strip(m.paneLines[idx])
+	// The pointer over a link underlines it, and only it; off it, nothing.
+	m.viewport.SetYOffset(idx)
+	y := headerHeight + idx - m.viewport.YOffset
+	col := func(sub string) int { return lipgloss.Width(line[:strings.Index(line, sub)]) }
+	m.Update(tea.MouseMsg{X: col("https://") + 5, Y: y, Action: tea.MouseActionMotion, Button: tea.MouseButtonNone})
+	if !m.hover.on || m.hover.x0 != col("https://") || m.hover.x1 != m.hover.x0+len("https://example.com") {
+		t.Fatalf("hover over the link: %+v", m.hover)
+	}
+	if frame := m.View(); !strings.Contains(frame, "\x1b[4m") {
+		t.Error("the link is not underlined")
+	}
+	m.Update(tea.MouseMsg{X: col("Here") + 1, Y: y, Action: tea.MouseActionMotion, Button: tea.MouseButtonNone})
+	if m.hover.on {
+		t.Errorf("hover over a word: %+v", m.hover)
+	}
 	// A path that is not there, or plain words, open nothing.
 	click(idx, strings.Index(line, "Here")+1)
 	if len(opened) != 3 {
@@ -141,7 +166,7 @@ func TestADeskScreenshotShowsInTheChatAndAClickOpensIt(t *testing.T) {
 	m.shotCache = nil
 	m.rebuildCache()
 	m.refreshViewport(true)
-	if strings.Contains(strings.Join(m.paneLines, ""), "▀▀▀▀▀▀▀▀") {
+	if strings.ContainsAny(strings.Join(m.paneLines, ""), "▀\U0010EEEE") {
 		t.Error("a picture of a file that is gone")
 	}
 }

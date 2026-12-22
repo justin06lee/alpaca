@@ -542,10 +542,15 @@ conversation: the model types `{{github}}` and the host fills in a password
 stored there with `hollow secret set`.
 
 When the model takes a screenshot, the picture is drawn in the chat under the
-step that took it. A click on the picture opens it full size, and a click (or
-⌘-click) on any web address or file path in the chat opens it too: the chat
-holds the mouse, so it opens them itself rather than leaving that to the
-terminal's ⌘-shift-click.
+step that took it: at full resolution in Ghostty and kitty, which show images
+through Kitty's graphics protocol, and in half blocks, two pixels a cell,
+everywhere else (and inside tmux). `ALPACA_IMAGES=blocks` or `=kitty` decides
+instead. A click on the picture opens it full size.
+
+A web address or file path in the chat underlines when the pointer is over it,
+and a click (or ⌘-click) opens it. The chat holds the mouse, so it does this
+itself: a terminal tells it nothing about ⌘, so the underline shows on any
+hover, and the terminal's own links would need ⌘-shift.
 
 Each folder's chats get their own desk, named `alpaca-` and the folder's name.
 It stays up for the whole chat and is closed when the chat ends, whether or not

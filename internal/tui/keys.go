@@ -289,6 +289,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 	popupOpen := m.viewAttach >= 0 || m.viewMsg >= 0
 
+	// The pointer moving with no button down: underline the link under it.
+	if msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonNone && !m.sel.dragging {
+		m.hover = m.hoverAt(msg.X, msg.Y)
+		return nil
+	}
+	m.hover = hoverLink{}
+
 	switch msg.Button {
 	case tea.MouseButtonWheelUp, tea.MouseButtonWheelDown:
 		// Scrolling moves text under the highlight's screen cells, so any

@@ -480,6 +480,14 @@ func (m *Model) imagePreview(a *attachment, maxCols, maxRows int) string {
 // renderImage draws an image file in half blocks, at most maxCols wide and
 // maxRows tall. The error says what failed, as a verb: "open", "decode".
 func renderImage(path string, maxCols, maxRows int) (string, error) {
+	if kittyImages {
+		if w, h, ok := imageSize(path); ok && !tooLargeToPreview(w, h) {
+			cols, rows := fitCells(w, h, maxCols, maxRows)
+			if out, ok := kittyImage(path, cols, rows); ok {
+				return out, nil
+			}
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", errors.New("open")
