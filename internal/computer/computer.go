@@ -225,8 +225,43 @@ func (c *Computer) Call(ctx context.Context, tool string, args map[string]any) (
 	ans.Text = strings.Join(text, "\n")
 	if !res.IsError {
 		c.track(tool, sess.Current())
+		if tool == "desk_new" && !isOwnDesktop(sess.Current()) {
+			c.openBrowser(ctx, sess, &ans)
+		}
 	}
 	return ans, nil
+}
+
+// startPage is what a new desk's browser opens on.
+const startPage = "chrome://newtab"
+
+// openBrowser puts Chromium on a new desk's screen, so the desk looks like a
+// computer rather than an empty desktop, and answers with that screen. A
+// desk the model reattached to keeps whatever it had open.
+func (c *Computer) openBrowser(ctx context.Context, sess session, ans *agent.DeskAnswer) {
+	if strings.Contains(ans.Text, "already running") {
+		return
+	}
+	res := sess.Call(ctx, "browser_open", json.RawMessage(`{"url":"`+startPage+`"}`))
+	if res.IsError {
+		return
+	}
+	shot := sess.Call(ctx, "computer", json.RawMessage(`{"action":"screenshot"}`))
+	var screens []string
+	for _, part := range shot.Content {
+		if part.Type == "image" && part.Data != "" {
+			if path, err := c.saveScreen(part); err == nil {
+				screens = append(screens, path)
+			}
+		}
+	}
+	if len(screens) > 0 {
+		for _, old := range ans.Screens {
+			_ = os.Remove(old)
+		}
+		ans.Screens = screens
+	}
+	ans.Text += "\nChromium is open on a new tab."
 }
 
 // track remembers the VM desk this chat started, to close it at the end.
@@ -325,7 +360,14 @@ func (c *Computer) saveScreen(part desks.Content) (string, error) {
 	if name == "" {
 		name = "desk"
 	}
-	path := filepath.Join(c.shots, fmt.Sprintf("%s-%s%s", name, time.Now().Format("20060102-150405.000"), ext))
+	stamp := time.Now().Format("20060102-150405.000")
+	path := filepath.Join(c.shots, fmt.Sprintf("%s-%s%s", name, stamp, ext))
+	for n := 2; ; n++ {
+		if _, err := os.Stat(path); err != nil {
+			break
+		}
+		path = filepath.Join(c.shots, fmt.Sprintf("%s-%s-%d%s", name, stamp, n, ext))
+	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
 	}

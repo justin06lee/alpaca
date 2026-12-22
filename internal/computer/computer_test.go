@@ -40,6 +40,8 @@ func (s *fakeSession) Call(_ context.Context, name string, args json.RawMessage)
 		if a.Desk == "" || a.Desk == s.current {
 			s.current = ""
 		}
+	case "computer":
+		res.Content = append(res.Content, desks.Content{Type: "image", Data: "iVBORw0KGgo=", MIMEType: "image/png"})
 	}
 	return res
 }
@@ -123,15 +125,21 @@ func TestCallNamesTheChatsDeskAndSavesScreens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ans.Text != "did desk_new" || len(ans.Screens) != 1 {
+	if !strings.HasPrefix(ans.Text, "did desk_new") || len(ans.Screens) != 1 {
 		t.Fatalf("answer %+v", ans)
 	}
 	if data, err := os.ReadFile(ans.Screens[0]); err != nil || len(data) == 0 {
 		t.Errorf("screenshot not saved: %v", err)
 	}
-	if s.calls[0] != `desk_new {"name":"alpaca-proj"}` {
+	// A new desk gets its browser opened, and its answer shows that screen.
+	if len(s.calls) != 3 || s.calls[0] != `desk_new {"name":"alpaca-proj"}` ||
+		s.calls[1] != `browser_open {"url":"chrome://newtab"}` || s.calls[2] != `computer {"action":"screenshot"}` {
 		t.Errorf("calls %q", s.calls)
 	}
+	if !strings.Contains(ans.Text, "Chromium is open") || len(ans.Screens) != 1 {
+		t.Errorf("answer %+v", ans)
+	}
+	s.calls = s.calls[:1]
 	if c.OnOwnDesktop() {
 		t.Error("a VM desk counted as the user's desktop")
 	}

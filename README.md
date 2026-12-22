@@ -526,7 +526,7 @@ down so a small local model can follow them:
 
 | Tool | What it does |
 | --- | --- |
-| `desk_new` | Starts the desk (about 20 seconds), or reattaches to it |
+| `desk_new` | Starts the desk (about 20 seconds) with Chromium open on a new tab, or reattaches to it |
 | `desk_open` · `desk_page` | Opens a page, reads the page: text with numbered links, buttons and fields |
 | `desk_click` · `desk_type` | Clicks a numbered element, types into a numbered field |
 | `desk_screen` | The screen itself: clicks at coordinates, keys, scrolling, screenshots |

@@ -160,7 +160,7 @@ func TestChosenHostIsWhereDesksStart(t *testing.T) {
 	}
 	// The model's own choice of host stands.
 	c.Call(context.Background(), "desk_new", map[string]any{"host": "local"})
-	if s.calls[1] != `desk_new {"host":"local"}` {
+	if s.calls[len(s.calls)-1] != `desk_new {"host":"local"}` {
 		t.Errorf("calls %q", s.calls)
 	}
 	// A chosen host that was since removed is no choice.
